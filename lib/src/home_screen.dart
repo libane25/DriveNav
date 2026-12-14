@@ -19,7 +19,6 @@ class _HomeScreenState extends State<HomeScreen> {
   MapLibreMapController? _map;
   StreamSubscription<Position>? _gpsSubscription;
   Position? _position;
-  LatLng? _destination;
   bool _styleLoaded = false;
   bool _requestInProgress = false;
   String _status = 'Waiting for GPS…';
@@ -27,7 +26,6 @@ class _HomeScreenState extends State<HomeScreen> {
   double? _distance;
   double? _duration;
   double? _accuracy;
-  List<LatLng> _routePoints = [];
 
   @override
   void initState() {
@@ -109,7 +107,7 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Future<void> _chooseDestination(Point<double> _, LatLng coordinate) async {
+  Future<void> _chooseDestination(dynamic _, LatLng coordinate) async {
     final origin = _position;
     final map = _map;
     if (origin == null || map == null || !_styleLoaded) {
@@ -120,7 +118,6 @@ class _HomeScreenState extends State<HomeScreen> {
 
     setState(() {
       _requestInProgress = true;
-      _destination = coordinate;
       _status = 'Finding a road route…';
       _instruction = 'Calculating route';
     });
@@ -180,7 +177,6 @@ class _HomeScreenState extends State<HomeScreen> {
       ));
       if (!mounted) return;
       setState(() {
-        _routePoints = points;
         _distance = (route['distance'] as num).toDouble();
         _duration = (route['duration'] as num).toDouble();
         _instruction = nextInstruction;
