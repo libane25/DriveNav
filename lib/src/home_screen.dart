@@ -1,372 +1,179 @@
 import 'dart:async';
 import 'dart:convert';
-
+import 'dart:math';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_tts/flutter_tts.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:http/http.dart' as http;
 import 'package:maplibre_gl/maplibre_gl.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
-class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key});
+class Place{final String name,detail;final double lat,lon;const Place(this.name,this.detail,this.lat,this.lon);
+Map<String,dynamic> toJson()=>{'n':name,'d':detail,'a':lat,'o':lon};
+factory Place.fromJson(Map<String,dynamic>j)=>Place(j['n'],j['d']??'',(j['a']as num).toDouble(),(j['o']as num).toDouble());}
+class RouteOpt{final List<LatLng>points;final List<Map<String,dynamic>>steps;final double dist,dur;RouteOpt(this.points,this.steps,this.dist,this.dur);}
 
-  @override
-  State<HomeScreen> createState() => _HomeScreenState();
-}
-
-class _HomeScreenState extends State<HomeScreen> {
-  static const _mapStyle = 'https://tiles.openfreemap.org/styles/liberty';
-
-  MapLibreMapController? _map;
-  StreamSubscription<Position>? _gpsSubscription;
-  Position? _position;
-  bool _styleLoaded = false;
-  bool _requestInProgress = false;
-  String _status = 'Waiting for GPS…';
-  String _instruction = 'Long-press the map to choose a destination';
-  double? _distance;
-  double? _duration;
-  double? _accuracy;
-
-  @override
-  void initState() {
-    super.initState();
-    _startGps();
-  }
-
-  @override
-  void dispose() {
-    _gpsSubscription?.cancel();
-    super.dispose();
-  }
-
-  Future<void> _startGps() async {
-    try {
-      if (!await Geolocator.isLocationServiceEnabled()) {
-        if (mounted) setState(() => _status = 'Turn on location services');
-        return;
-      }
-      var permission = await Geolocator.checkPermission();
-      if (permission == LocationPermission.denied) {
-        permission = await Geolocator.requestPermission();
-      }
-      if (permission == LocationPermission.denied ||
-          permission == LocationPermission.deniedForever) {
-        if (mounted) setState(() => _status = 'Location permission required');
-        return;
-      }
-
-      const settings = LocationSettings(
-        accuracy: LocationAccuracy.bestForNavigation,
-        distanceFilter: 3,
-      );
-      _gpsSubscription =
-          Geolocator.getPositionStream(locationSettings: settings).listen(
-        (position) {
-          if (!mounted) return;
-          setState(() {
-            _position = position;
-            _accuracy = position.accuracy;
-            if (_status == 'Waiting for GPS…') _status = 'GPS ready';
-          });
-        },
-        onError: (Object error) {
-          if (mounted) setState(() => _status = 'GPS error: $error');
-        },
-      );
-      final last = await Geolocator.getLastKnownPosition();
-      if (last != null && mounted) {
-        setState(() {
-          _position = last;
-          _accuracy = last.accuracy;
-        });
-      }
-    } catch (error) {
-      if (mounted) setState(() => _status = 'GPS error: $error');
-    }
-  }
-
-  void _onMapCreated(MapLibreMapController controller) {
-    _map = controller;
-  }
-
-  void _onStyleLoaded() {
-    _styleLoaded = true;
-    _showCurrentLocation();
-  }
-
-  Future<void> _showCurrentLocation() async {
-    final map = _map;
-    final position = _position;
-    if (!_styleLoaded || map == null || position == null) return;
-    await map.animateCamera(
-      CameraUpdate.newLatLngZoom(
-        LatLng(position.latitude, position.longitude),
-        15.5,
-      ),
-      duration: const Duration(milliseconds: 700),
-    );
-  }
-
-  Future<void> _chooseDestination(dynamic _, LatLng coordinate) async {
-    final origin = _position;
-    final map = _map;
-    if (origin == null || map == null || !_styleLoaded) {
-      setState(() => _status = 'Waiting for a GPS fix before routing');
-      return;
-    }
-    if (_requestInProgress) return;
-
-    setState(() {
-      _requestInProgress = true;
-      _status = 'Finding a road route…';
-      _instruction = 'Calculating route';
-    });
-
-    try {
-      final uri = Uri.https(
-        'router.project-osrm.org',
-        '/route/v1/driving/'
-            '${origin.longitude},${origin.latitude};'
-            '${coordinate.longitude},${coordinate.latitude}',
-        {
-          'alternatives': 'true',
-          'steps': 'true',
-          'geometries': 'geojson',
-          'overview': 'full',
-        },
-      );
-      final response = await http.get(uri).timeout(const Duration(seconds: 20));
-      if (response.statusCode != 200) {
-        throw Exception('Routing server returned ${response.statusCode}');
-      }
-      final data = jsonDecode(response.body) as Map<String, dynamic>;
-      if (data['code'] != 'Ok' || (data['routes'] as List).isEmpty) {
-        throw Exception('No drivable route found');
-      }
-
-      final route = (data['routes'] as List).first as Map<String, dynamic>;
-      final geometry = route['geometry']['coordinates'] as List;
-      final points = geometry
-          .map((point) => LatLng(
-                (point[1] as num).toDouble(),
-                (point[0] as num).toDouble(),
-              ))
-          .toList();
-      final legs = route['legs'] as List;
-      final steps = (legs.first['steps'] as List);
-      final nextInstruction = steps.isEmpty
-          ? 'Follow the highlighted route'
-          : _describeStep(steps.first as Map<String, dynamic>);
-
-      await map.clearLines();
-      await map.clearCircles();
-      if (points.length >= 2) {
-        await map.addLine(LineOptions(
-          geometry: points,
-          lineColor: '#1687FF',
-          lineWidth: 6,
-          lineOpacity: 0.92,
-        ));
-      }
-      await map.addCircle(CircleOptions(
-        geometry: coordinate,
-        circleRadius: 9,
-        circleColor: '#E53935',
-        circleStrokeColor: '#FFFFFF',
-        circleStrokeWidth: 2,
-      ));
-      if (!mounted) return;
-      setState(() {
-        _distance = (route['distance'] as num).toDouble();
-        _duration = (route['duration'] as num).toDouble();
-        _instruction = nextInstruction;
-        _status = 'Route ready';
-      });
-    } catch (error) {
-      if (mounted) {
-        setState(() {
-          _status = 'Could not calculate route';
-          _instruction = error.toString().replaceFirst('Exception: ', '');
-          _distance = null;
-          _duration = null;
-        });
-      }
-    } finally {
-      if (mounted) setState(() => _requestInProgress = false);
-    }
-  }
-
-  String _describeStep(Map<String, dynamic> step) {
-    final maneuver = step['maneuver'] as Map<String, dynamic>? ?? {};
-    final type = (maneuver['type'] ?? 'continue').toString();
-    final modifier = (maneuver['modifier'] ?? '').toString();
-    final road = (step['name'] ?? '').toString();
-    final action = switch (type) {
-      'turn' => 'Turn',
-      'new name' => 'Continue',
-      'depart' => 'Start',
-      'arrive' => 'Arrive at your destination',
-      'roundabout' || 'rotary' => 'Enter the roundabout',
-      'merge' => 'Merge',
-      'fork' => 'At the fork',
-      'on ramp' => 'Take the ramp',
-      'off ramp' => 'Take the exit',
-      'end of road' => 'At the end of the road, turn',
-      _ => 'Continue',
-    };
-    final direction = modifier.isEmpty ? '' : ' $modifier';
-    final street = road.isEmpty ? '' : ' onto $road';
-    return type == 'arrive' ? action : '$action$direction$street';
-  }
-
-  Future<void> _recenter() async {
-    await _showCurrentLocation();
-  }
-
-  String _formatDistance(double? metres) {
-    if (metres == null) return '—';
-    if (metres >= 1000) return '${(metres / 1000).toStringAsFixed(1)} km';
-    return '${metres.round()} m';
-  }
-
-  String _formatDuration(double? seconds) {
-    if (seconds == null) return '—';
-    final minutes = (seconds / 60).ceil();
-    if (minutes >= 60) return '${minutes ~/ 60} h ${minutes % 60} min';
-    return '$minutes min';
-  }
-
-  @override
-  Widget build(BuildContext context) => Scaffold(
-        body: Stack(
-          children: [
-            Positioned.fill(
-              child: MapLibreMap(
-                styleString: _mapStyle,
-                initialCameraPosition: const CameraPosition(
-                  target: LatLng(59.3293, 18.0686),
-                  zoom: 11,
-                ),
-                myLocationEnabled: true,
-                myLocationTrackingMode: MyLocationTrackingMode.none,
-                onMapCreated: _onMapCreated,
-                onStyleLoadedCallback: _onStyleLoaded,
-                onMapLongClick: _chooseDestination,
-                compassEnabled: true,
-                attributionEnabled: true,
-              ),
-            ),
-            SafeArea(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  children: [
-                    _header(),
-                    const Spacer(),
-                    if (_distance != null) _routeCard(),
-                    if (_accuracy != null) _gpsCard(),
-                    const SizedBox(height: 10),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.end,
-                      children: [
-                        FloatingActionButton.small(
-                          heroTag: 'recenter',
-                          onPressed: _recenter,
-                          child: const Icon(Icons.my_location_rounded),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ],
-        ),
-      );
-
-  Widget _header() => Container(
-        width: double.infinity,
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
-        decoration: BoxDecoration(
-          color: const Color(0xE6101820),
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: Colors.white12),
-        ),
-        child: Row(
-          children: [
-            const Icon(Icons.navigation_rounded, color: Color(0xFF35D6A0)),
-            const SizedBox(width: 10),
-            const Text('DriveNav',
-                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 17)),
-            const Spacer(),
-            Flexible(
-              child: Text(_status,
-                  textAlign: TextAlign.end,
-                  style: const TextStyle(color: Colors.white70, fontSize: 12)),
-            ),
-          ],
-        ),
-      );
-
-  Widget _routeCard() => Container(
-        width: double.infinity,
-        margin: const EdgeInsets.only(bottom: 10),
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: const Color(0xF0101820),
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: const Color(0x5535D6A0)),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(_instruction,
-                style:
-                    const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                _metric('Distance', _formatDistance(_distance)),
-                const Spacer(),
-                _metric('Estimated time', _formatDuration(_duration)),
-              ],
-            ),
-          ],
-        ),
-      );
-
-  Widget _metric(String label, String value) => Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(label,
-              style: const TextStyle(color: Colors.white54, fontSize: 11)),
-          const SizedBox(height: 3),
-          Text(value,
-              style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
-        ],
-      );
-
-  Widget _gpsCard() => Container(
-        width: double.infinity,
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-        decoration: BoxDecoration(
-          color: const Color(0xE6101820),
-          borderRadius: BorderRadius.circular(15),
-          border: Border.all(color: Colors.white12),
-        ),
-        child: Row(
-          children: [
-            const Icon(Icons.gps_fixed, color: Color(0xFF35D6A0), size: 19),
-            const SizedBox(width: 9),
-            Expanded(
-              child: Text('GPS accuracy ±${_accuracy!.toStringAsFixed(0)} m',
-                  style: const TextStyle(color: Colors.white70, fontSize: 12)),
-            ),
-            Text(
-              '${((_position?.speed ?? 0) * 3.6).clamp(0, 300).toStringAsFixed(0)} km/h',
-              style: const TextStyle(fontWeight: FontWeight.w700),
-            ),
-          ],
-        ),
-      );
+class HomeScreen extends StatefulWidget{const HomeScreen({super.key});@override State<HomeScreen>createState()=>_S();}
+class _S extends State<HomeScreen>{
+MapLibreMapController?_map;StreamSubscription<Position>?_gps;Position?_pos;bool _loaded=false,_busy=false,_nav=false,_voice=true,_miles=false;
+String _style='https://tiles.openfreemap.org/styles/liberty',_status='Waiting for GPS…',_instr='';
+Place?_dest;List<RouteOpt>_routes=[];int _sel=0,_stepIdx=0;List<Place>_recents=[],_favs=[];List<Place>_results=[];
+final _search=TextEditingController();Timer?_deb;final _tts=FlutterTts();DateTime _lastReroute=DateTime(2000);String _lastSpoken='';
+@override void initState(){super.initState();_load();_startGps();_tts.setLanguage('en-US');}
+@override void dispose(){_gps?.cancel();_deb?.cancel();_tts.stop();super.dispose();}
+Future<void>_load()async{final p=await SharedPreferences.getInstance();
+_recents=(p.getStringList('recents')??[]).map((e)=>Place.fromJson(jsonDecode(e))).toList();
+_favs=(p.getStringList('favs')??[]).map((e)=>Place.fromJson(jsonDecode(e))).toList();
+_voice=p.getBool('voice')??true;_miles=p.getBool('miles')??false;if(mounted)setState((){});}
+Future<void>_save()async{final p=await SharedPreferences.getInstance();
+await p.setStringList('recents',_recents.map((e)=>jsonEncode(e.toJson())).toList());
+await p.setStringList('favs',_favs.map((e)=>jsonEncode(e.toJson())).toList());
+await p.setBool('voice',_voice);await p.setBool('miles',_miles);}
+Future<void>_startGps()async{try{
+if(!await Geolocator.isLocationServiceEnabled()){setState(()=>_status='Turn on location');return;}
+var perm=await Geolocator.checkPermission();if(perm==LocationPermission.denied)perm=await Geolocator.requestPermission();
+if(perm==LocationPermission.denied||perm==LocationPermission.deniedForever){setState(()=>_status='Location permission required');return;}
+final last=await Geolocator.getLastKnownPosition();if(last!=null&&mounted)setState(()=>_pos=last);
+_gps=Geolocator.getPositionStream(locationSettings:const LocationSettings(accuracy:LocationAccuracy.bestForNavigation,distanceFilter:5)).listen((p){
+if(!mounted)return;setState((){_pos=p;if(_status.startsWith('Waiting'))_status='GPS ready';});
+if(_nav)_navTick(p);});
+}catch(e){if(mounted)setState(()=>_status='GPS error');}}
+void _navTick(Position p){
+if(_routes.isEmpty)return;final r=_routes[_sel];
+double nearest=1e9;for(final pt in r.points){nearest=min(nearest,Geolocator.distanceBetween(p.latitude,p.longitude,pt.latitude,pt.longitude));}
+if(nearest>80&&DateTime.now().difference(_lastReroute).inSeconds>20){_lastReroute=DateTime.now();_speak('Rerouting');if(_dest!=null)_route(_dest!,keepNav:true);return;}
+while(_stepIdx<r.steps.length-1){final m=r.steps[_stepIdx]['maneuver']as Map?;final loc=m?['location']as List?;
+if(loc==null)break;final d=Geolocator.distanceBetween(p.latitude,p.longitude,(loc[1]as num).toDouble(),(loc[0]as num).toDouble());
+if(d<40)_stepIdx++;else break;}
+final ins=_stepIdx<r.steps.length?_describe(r.steps[_stepIdx]):'Arrive';
+if(ins!=_instr){setState(()=>_instr=ins);_speak(ins);}
+_map?.animateCamera(CameraUpdate.newCameraPosition(CameraPosition(target:LatLng(p.latitude,p.longitude),zoom:17,bearing:p.heading>=0?p.heading:0,tilt:45)));}
+void _speak(String t){if(_voice&&t!=_lastSpoken){_lastSpoken=t;_tts.speak(t);}}
+Future<void>_searchPlaces(String q)async{if(q.trim().length<3){setState(()=>_results=[]);return;}
+try{final uri=Uri.https('photon.komoot.io','/api/',{'q':q,'limit':'8',if(_pos!=null)'lat':'${_pos!.latitude}',if(_pos!=null)'lon':'${_pos!.longitude}'});
+final res=await http.get(uri).timeout(const Duration(seconds:12));if(res.statusCode!=200)return;
+final feats=(jsonDecode(res.body)['features']as List);
+setState(()=>_results=feats.map((f){final pr=f['properties']as Map;final co=f['geometry']['coordinates']as List;
+final name=(pr['name']??pr['street']??pr['city']??'Place').toString();
+final detail=[pr['street'],pr['housenumber'],pr['city'],pr['country']].where((e)=>e!=null&&'$e'.isNotEmpty).join(', ');
+return Place(name,detail,(co[1]as num).toDouble(),(co[0]as num).toDouble());}).toList());}catch(_){}}
+Future<void>_route(Place dest,{bool keepNav=false})async{
+if(_pos==null||_map==null||!_loaded){setState(()=>_status='Waiting for GPS');return;}
+setState((){_busy=true;_dest=dest;_status='Finding route…';});
+try{final uri=Uri.https('router.project-osrm.org','/route/v1/driving/${_pos!.longitude},${_pos!.latitude};${dest.lon},${dest.lat}',
+{'alternatives':'true','steps':'true','geometries':'geojson','overview':'full'});
+final res=await http.get(uri).timeout(const Duration(seconds:20));if(res.statusCode!=200)throw Exception('Routing ${res.statusCode}');
+final data=jsonDecode(res.body);if(data['code']!='Ok')throw Exception('No route');
+_routes=(data['routes']as List).map((r){final pts=(r['geometry']['coordinates']as List).map((c)=>LatLng((c[1]as num).toDouble(),(c[0]as num).toDouble())).toList();
+final steps=((r['legs']as List).first['steps']as List).cast<Map<String,dynamic>>();
+return RouteOpt(pts,steps,(r['distance']as num).toDouble(),(r['duration']as num).toDouble());}).toList();
+_sel=0;_stepIdx=0;await _draw();
+_recents.removeWhere((e)=>e.name==dest.name&&e.lat==dest.lat);_recents.insert(0,dest);_recents=_recents.take(10).toList();_save();
+if(mounted)setState((){_status='Route ready';_instr=_routes.first.steps.isNotEmpty?_describe(_routes.first.steps.first):'';});
+if(keepNav)_speak(_instr);
+}catch(e){if(mounted)setState(()=>_status='Could not calculate route');}
+finally{if(mounted)setState(()=>_busy=false);}}
+Future<void>_draw()async{final map=_map;if(map==null)return;await map.clearLines();await map.clearCircles();
+for(int i=_routes.length-1;i>=0;i--){await map.addLine(LineOptions(geometry:_routes[i].points,lineColor:i==_sel?'#0A84FF':'#8E8E93',lineWidth:i==_sel?7:5,lineOpacity:i==_sel?0.95:0.6));}
+if(_dest!=null)await map.addCircle(CircleOptions(geometry:LatLng(_dest!.lat,_dest!.lon),circleRadius:10,circleColor:'#FF3B30',circleStrokeColor:'#FFFFFF',circleStrokeWidth:3));
+if(!_nav&&_routes.isNotEmpty&&_pos!=null){final pts=_routes[_sel].points;double n=-90,s=90,e=-180,w=180;
+for(final p in pts){n=max(n,p.latitude);s=min(s,p.latitude);e=max(e,p.longitude);w=min(w,p.longitude);}
+await map.animateCamera(CameraUpdate.newLatLngBounds(LatLngBounds(southwest:LatLng(s,w),northeast:LatLng(n,e)),left:50,right:50,top:120,bottom:260));}}
+String _describe(Map<String,dynamic>step){final m=step['maneuver']as Map? ??{};final type='${m['type']??'continue'}';final mod='${m['modifier']??''}';final road='${step['name']??''}';
+final a=switch(type){'turn'=>'Turn','depart'=>'Start','arrive'=>'Arrive at destination','roundabout'||'rotary'=>'Enter roundabout','merge'=>'Merge','fork'=>'At fork','on ramp'=>'Take ramp','off ramp'=>'Take exit','end of road'=>'At end of road, turn',_=>'Continue'};
+return type=='arrive'?a:'$a${mod.isEmpty?'':' $mod'}${road.isEmpty?'':' onto $road'}';}
+IconData _icon(String t)=>switch(t){'turn'=>Icons.turn_right,'arrive'=>Icons.flag,'roundabout'=>Icons.roundabout_right,'merge'=>Icons.merge,'fork'=>Icons.fork_right,_=>Icons.straight};
+String _dist(double m)=>_miles?'${(m/1609).toStringAsFixed(1)} mi':m>=1000?'${(m/1000).toStringAsFixed(1)} km':'${m.round()} m';
+String _dur(double s){final m=(s/60).ceil();return m>=60?'${m~/60} h ${m%60} min':'$m min';}
+String _eta(double s){final t=DateTime.now().add(Duration(seconds:s.round()));return '${t.hour.toString().padLeft(2,'0')}:${t.minute.toString().padLeft(2,'0')}';}
+bool _isFav(Place p)=>_favs.any((e)=>e.lat==p.lat&&e.lon==p.lon);
+@override Widget build(BuildContext context){final cs=Theme.of(context).colorScheme;
+return Scaffold(body:Stack(children:[
+Positioned.fill(child:MapLibreMap(key:ValueKey(_style),styleString:_style,
+initialCameraPosition:const CameraPosition(target:LatLng(59.3293,18.0686),zoom:11),
+myLocationEnabled:true,myLocationTrackingMode:MyLocationTrackingMode.none,compassEnabled:false,attributionEnabled:true,
+onMapCreated:(c)=>_map=c,onStyleLoadedCallback:(){_loaded=true;_recenter();if(_routes.isNotEmpty)_draw();},
+onMapLongClick:(_,c)=>_route(Place('Dropped pin','${c.latitude.toStringAsFixed(5)}, ${c.longitude.toStringAsFixed(5)}',c.latitude,c.longitude)))),
+if(_nav)_navBanner(cs),
+if(!_nav)SafeArea(child:Padding(padding:const EdgeInsets.all(14),child:_searchPill(cs))),
+Positioned(right:14,top:_nav?150:86,child:Column(children:[
+_mapBtn(Icons.explore,()async{await _map?.animateCamera(CameraUpdate.bearingTo(0));}),
+const SizedBox(height:10),_mapBtn(Icons.layers,_layers),const SizedBox(height:10),
+_mapBtn(Icons.my_location,_recenter)])),
+if(_nav)Positioned(left:14,bottom:120,child:_speed(cs)),
+Align(alignment:Alignment.bottomCenter,child:_nav?_etaBar(cs):_sheet(cs)),
+if(_busy)const Center(child:CircularProgressIndicator()),
+]));}
+Widget _mapBtn(IconData i,VoidCallback f)=>Material(elevation:3,shape:const CircleBorder(),color:Theme.of(context).colorScheme.surface,
+child:IconButton(icon:Icon(i),onPressed:f));
+Future<void>_recenter()async{if(_pos!=null&&_loaded)await _map?.animateCamera(CameraUpdate.newLatLngZoom(LatLng(_pos!.latitude,_pos!.longitude),15.5));}
+void _layers(){showModalBottomSheet(context:context,builder:(c)=>SafeArea(child:Column(mainAxisSize:MainAxisSize.min,children:[
+ListTile(leading:const Icon(Icons.map),title:const Text('Standard'),onTap:(){setState(()=>_style='https://tiles.openfreemap.org/styles/liberty');Navigator.pop(c);}),
+ListTile(leading:const Icon(Icons.light_mode),title:const Text('Light'),onTap:(){setState(()=>_style='https://tiles.openfreemap.org/styles/positron');Navigator.pop(c);}),
+ListTile(leading:const Icon(Icons.dark_mode),title:const Text('Bright'),onTap:(){setState(()=>_style='https://tiles.openfreemap.org/styles/bright');Navigator.pop(c);}),
+const Padding(padding:EdgeInsets.all(16),child:Text('Satellite / live traffic: no free source yet',style:TextStyle(color:Colors.grey)))])));}
+Widget _searchPill(ColorScheme cs)=>Material(elevation:4,borderRadius:BorderRadius.circular(28),color:cs.surface,
+child:TextField(controller:_search,onChanged:(q){_deb?.cancel();_deb=Timer(const Duration(milliseconds:450),()=>_searchPlaces(q));},
+decoration:InputDecoration(hintText:'Search DriveNav',prefixIcon:const Icon(Icons.search),border:InputBorder.none,
+contentPadding:const EdgeInsets.symmetric(vertical:16),
+suffixIcon:IconButton(icon:const Icon(Icons.settings),onPressed:_settings))));
+void _settings(){showModalBottomSheet(context:context,builder:(c)=>StatefulBuilder(builder:(c,setS)=>SafeArea(child:Column(mainAxisSize:MainAxisSize.min,children:[
+SwitchListTile(title:const Text('Voice guidance'),value:_voice,onChanged:(v){setState(()=>_voice=v);setS((){});_save();}),
+SwitchListTile(title:const Text('Miles'),value:_miles,onChanged:(v){setState(()=>_miles=v);setS((){});_save();}),
+const ListTile(title:Text('DriveNav 1.0.0'),subtitle:Text('OpenStreetMap • OpenFreeMap • OSRM • Photon'))]))));}
+Widget _sheet(ColorScheme cs)=>DraggableScrollableSheet(initialChildSize:_dest==null?0.34:0.46,minChildSize:0.16,maxChildSize:0.82,expand:false,
+builder:(c,scroll)=>Material(color:cs.surface,borderRadius:const BorderRadius.vertical(top:Radius.circular(28)),elevation:8,
+child:ListView(controller:scroll,padding:const EdgeInsets.fromLTRB(18,10,18,24),children:[
+Center(child:Container(width:42,height:5,decoration:BoxDecoration(color:cs.outlineVariant,borderRadius:BorderRadius.circular(3)))),
+const SizedBox(height:12),
+if(_results.isNotEmpty)...[Text('Results',style:Theme.of(context).textTheme.titleMedium),
+..._results.map((p)=>ListTile(leading:const CircleAvatar(child:Icon(Icons.place)),title:Text(p.name),subtitle:Text(p.detail),
+onTap:(){setState(()=>_results=[]);FocusScope.of(context).unfocus();_route(p);}))]
+else if(_dest!=null&&_routes.isNotEmpty)..._placeCard(cs)
+else...[
+Row(children:[Expanded(child:Text('DriveNav',style:Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight:FontWeight.bold))),
+Chip(label:Text(_status))]),
+const SizedBox(height:12),
+Wrap(spacing:8,children:[for(final cat in [('Fuel','fuel'),('Food','restaurant'),('Parking','parking'),('Charging','charging station'),('Hotel','hotel')])
+ActionChip(avatar:const Icon(Icons.place,size:16),label:Text(cat.$1),onPressed:(){_search.text=cat.$2;_searchPlaces(cat.$2);})]),
+if(_favs.isNotEmpty)...[const SizedBox(height:16),Text('Favorites',style:Theme.of(context).textTheme.titleMedium),
+..._favs.map((p)=>ListTile(leading:const Icon(Icons.star,color:Colors.amber),title:Text(p.name),subtitle:Text(p.detail),onTap:()=>_route(p)))],
+if(_recents.isNotEmpty)...[const SizedBox(height:16),Text('Recents',style:Theme.of(context).textTheme.titleMedium),
+..._recents.map((p)=>ListTile(leading:const Icon(Icons.history),title:Text(p.name),subtitle:Text(p.detail),onTap:()=>_route(p)))],
+const SizedBox(height:14),const Text('Tip: long-press map to drop a pin',style:TextStyle(color:Colors.grey))],
+])));
+List<Widget>_placeCard(ColorScheme cs){final r=_routes[_sel];return[
+Text(_dest!.name,style:Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight:FontWeight.bold)),
+if(_dest!.detail.isNotEmpty)Text(_dest!.detail,style:TextStyle(color:cs.onSurfaceVariant)),
+const SizedBox(height:14),
+Wrap(spacing:8,children:[for(int i=0;i<_routes.length;i++)ChoiceChip(label:Text('${_dur(_routes[i].dur)} • ${_dist(_routes[i].dist)}'),
+selected:i==_sel,onSelected:(_){setState(()=>_sel=i);_draw();})]),
+const SizedBox(height:16),
+Row(children:[Expanded(child:FilledButton.icon(icon:const Icon(Icons.navigation),label:Text('Go • ${_eta(r.dur)} arrival'),
+onPressed:(){setState((){_nav=true;_stepIdx=0;_instr=r.steps.isNotEmpty?_describe(r.steps.first):'';});_speak(_instr);if(_pos!=null)_navTick(_pos!);})),
+const SizedBox(width:10),
+IconButton.filledTonal(icon:Icon(_isFav(_dest!)?Icons.star:Icons.star_border),onPressed:(){setState((){_isFav(_dest!)?_favs.removeWhere((e)=>e.lat==_dest!.lat):_favs.add(_dest!);});_save();}),
+IconButton.filledTonal(icon:const Icon(Icons.share),onPressed:()=>Clipboard.setData(ClipboardData(text:'${_dest!.name} ${_dest!.lat},${_dest!.lon}'))),
+IconButton.filledTonal(icon:const Icon(Icons.close),onPressed:()async{setState((){_dest=null;_routes=[];});await _map?.clearLines();await _map?.clearCircles();})]),
+const SizedBox(height:16),Text('Steps',style:Theme.of(context).textTheme.titleMedium),
+...r.steps.take(12).map((s)=>ListTile(dense:true,leading:Icon(_icon('${(s['maneuver']as Map?)?['type']??''}')),
+title:Text(_describe(s)),trailing:Text(_dist((s['distance']as num? ??0).toDouble()))))];}
+Widget _navBanner(ColorScheme cs)=>SafeArea(child:Padding(padding:const EdgeInsets.all(14),
+child:Material(color:const Color(0xFF0A84FF),borderRadius:BorderRadius.circular(24),elevation:6,
+child:Padding(padding:const EdgeInsets.all(18),child:Row(children:[
+Icon(_icon(_routes.isNotEmpty&&_stepIdx<_routes[_sel].steps.length?'${(_routes[_sel].steps[_stepIdx]['maneuver']as Map?)?['type']??''}':''),color:Colors.white,size:44),
+const SizedBox(width:14),Expanded(child:Text(_instr,style:const TextStyle(color:Colors.white,fontSize:22,fontWeight:FontWeight.bold)))])))));
+Widget _speed(ColorScheme cs)=>Material(color:cs.surface,shape:const CircleBorder(),elevation:4,
+child:SizedBox(width:72,height:72,child:Column(mainAxisAlignment:MainAxisAlignment.center,children:[
+Text('${((_pos?.speed??0)*3.6).clamp(0,300).round()}',style:const TextStyle(fontSize:24,fontWeight:FontWeight.bold)),
+Text(_miles?'mph':'km/h',style:const TextStyle(fontSize:11))])) );
+Widget _etaBar(ColorScheme cs){final r=_routes.isEmpty?null:_routes[_sel];
+return SafeArea(child:Padding(padding:const EdgeInsets.all(14),child:Material(color:cs.surface,borderRadius:BorderRadius.circular(28),elevation:8,
+child:Padding(padding:const EdgeInsets.symmetric(horizontal:20,vertical:14),child:Row(children:[
+Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,mainAxisSize:MainAxisSize.min,children:[
+Text(r==null?'—':'${_eta(r.dur)}  •  ${_dur(r.dur)}',style:const TextStyle(fontSize:20,fontWeight:FontWeight.bold)),
+Text(r==null?'':_dist(r.dist),style:TextStyle(color:cs.onSurfaceVariant))])),
+IconButton(icon:Icon(_voice?Icons.volume_up:Icons.volume_off),onPressed:(){setState(()=>_voice=!_voice);_save();if(!_voice)_tts.stop();}),
+FilledButton(style:FilledButton.styleFrom(backgroundColor:Colors.red),onPressed:(){setState(()=>_nav=false);_tts.stop();_draw();},child:const Text('End'))])))));}
 }

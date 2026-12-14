@@ -18,8 +18,8 @@ android {
         applicationId = "com.libane.drivenav"
         minSdk = 24
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 100
+        versionName = "1.0.0"
     }
 }
 flutter {
