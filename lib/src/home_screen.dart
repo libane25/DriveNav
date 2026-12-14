@@ -63,21 +63,30 @@ const ListTile(title:Text('Offline maps'),subtitle:Text('Downloaded areas work w
 if(regions.isEmpty)const ListTile(title:Text('No offline areas yet')),
 ...regions.map((r)=>ListTile(leading:const Icon(Icons.download_done),title:Text('${r.metadata['name']??'Area'}'),subtitle:Text('Zoom ${r.definition.minZoom.round()}–${r.definition.maxZoom.round()}'),trailing:IconButton(icon:const Icon(Icons.delete),onPressed:()async{await deleteOfflineRegion(r.id);if(c.mounted)Navigator.pop(c);setState(()=>_offline='Offline area deleted');}))),
 ListTile(leading:_downloading?const CircularProgressIndicator():const Icon(Icons.download),title:Text(_downloading?'Downloading…':'Download area around me'),subtitle:Text(_offline.isEmpty?'About 50 × 50 km, zoom 10–15':_offline),onTap:_downloading?null:(){Navigator.pop(c);_downloadOffline();})])));}catch(_){setState(()=>_offline='Offline maps unavailable');}}
+Future<void>_clearRoute()async{if(_routes.isEmpty&&_dest==null)return;setState((){_dest=null;_routes=[];_stops=[];_status='GPS ready';});await _map?.clearLines();await _map?.clearCircles();_userDot=null;if(_pos!=null){_updateDot(_pos!);_recenter();}}
 Future<void>_searchPlaces(String q)async{final seq=++_searchSeq;final query=q.trim();if(query.length<2){if(mounted)setState((){_results=[];_searching=false;});return;}
 if(mounted)setState(()=>_searching=true);
 List<Place>found=[];
-try{final uri=Uri.https('photon.komoot.io','/api/',{'q':query,'limit':'10','lang':'en',if(_pos!=null)'lat':'${_pos!.latitude}',if(_pos!=null)'lon':'${_pos!.longitude}'});
+final biasLat=_pos?.latitude??59.33,biasLon=_pos?.longitude??18.07;
+Future<List<Place>>photon()async{try{final uri=Uri.https('photon.komoot.io','/api/',{'q':query,'limit':'10','lang':'en','lat':'$biasLat','lon':'$biasLon','zoom':'12','location_bias_scale':'0.2'});
 final res=await http.get(uri).timeout(const Duration(seconds:6));
-if(res.statusCode==200){final feats=(jsonDecode(res.body)['features']as List? ??[]);
-found=feats.map((f){final pr=f['properties']as Map;final co=f['geometry']['coordinates']as List;
-final name=(pr['name']??pr['street']??pr['city']??'Place').toString();
-final detail=[pr['street'],pr['housenumber'],pr['district'],pr['city'],pr['postcode'],pr['country']].where((e)=>e!=null&&'$e'.isNotEmpty&&'$e'!=name).join(', ');
-return Place(name,detail,(co[1]as num).toDouble(),(co[0]as num).toDouble());}).toList();}}catch(_){}
-if(found.isEmpty){try{final uri=Uri.https('nominatim.openstreetmap.org','/search',{'q':query,'format':'jsonv2','limit':'10','addressdetails':'1','accept-language':'en'});
-final res=await http.get(uri,headers:{'User-Agent':'DriveNav/1.0.2 (libane25/DriveNav)'}).timeout(const Duration(seconds:8));
-if(res.statusCode==200){found=(jsonDecode(res.body)as List).map((f){final disp='${f['display_name']??''}';final name='${f['name']??''}'.isNotEmpty?'${f['name']}':disp.split(',').first;
+if(res.statusCode!=200)return[];
+return ((jsonDecode(res.body)['features']as List?)??[]).map((f){final pr=f['properties']as Map;final co=f['geometry']['coordinates']as List;
+final street=[pr['street'],pr['housenumber']].where((e)=>e!=null&&'$e'.isNotEmpty).join(' ');
+final name=(pr['name']??(street.isNotEmpty?street:null)??pr['city']??'Place').toString();
+final detail=[if(street.isNotEmpty&&street!=name)street,pr['district'],pr['city'],pr['county'],pr['postcode'],pr['country']].where((e)=>e!=null&&'$e'.isNotEmpty&&'$e'!=name).join(', ');
+return Place(name,detail,(co[1]as num).toDouble(),(co[0]as num).toDouble());}).toList();}catch(_){return[];}}
+Future<List<Place>>nominatim()async{try{final uri=Uri.https('nominatim.openstreetmap.org','/search',{'q':query,'format':'jsonv2','limit':'10','addressdetails':'1','accept-language':'en','viewbox':'${biasLon-1},${biasLat+0.6},${biasLon+1},${biasLat-0.6}','bounded':'0'});
+final res=await http.get(uri,headers:{'User-Agent':'DriveNav/1.0.3 (libane25/DriveNav)'}).timeout(const Duration(seconds:8));
+if(res.statusCode!=200)return[];
+return (jsonDecode(res.body)as List).map((f){final disp='${f['display_name']??''}';final addr=f['address']as Map? ??{};
+final street=[addr['road'],addr['house_number']].where((e)=>e!=null&&'$e'.isNotEmpty).join(' ');
+final name='${f['name']??''}'.isNotEmpty?'${f['name']}':(street.isNotEmpty?street:disp.split(',').first);
 final detail=disp.split(',').skip(1).take(4).join(',').trim();
-return Place(name,detail,double.parse('${f['lat']}'),double.parse('${f['lon']}'));}).toList();}}catch(_){}}
+return Place(name,detail,double.parse('${f['lat']}'),double.parse('${f['lon']}'));}).toList();}catch(_){return[];}}
+final both=await Future.wait([photon(),nominatim()]);
+found=[...both[0],...both[1]];
+found.sort((a,b)=>Geolocator.distanceBetween(biasLat,biasLon,a.lat,a.lon).compareTo(Geolocator.distanceBetween(biasLat,biasLon,b.lat,b.lon)));
 if(seq!=_searchSeq||!mounted)return;
 final seen=<String>{};found=found.where((e)=>seen.add('${e.name}|${e.detail}|${e.lat.toStringAsFixed(3)}|${e.lon.toStringAsFixed(3)}')).take(8).toList();
 setState((){_results=found;_searching=false;});}
@@ -141,15 +150,15 @@ ListTile(leading:const Icon(Icons.light_mode),title:const Text('Light'),onTap:()
 ListTile(leading:const Icon(Icons.dark_mode),title:const Text('Bright'),onTap:(){setState(()=>_style='https://tiles.openfreemap.org/styles/bright');Navigator.pop(c);}),
 const Padding(padding:EdgeInsets.all(16),child:Text('Satellite / live traffic: no free source yet',style:TextStyle(color:Colors.grey)))])));}
 Widget _searchPill(ColorScheme cs)=>Material(elevation:4,borderRadius:BorderRadius.circular(28),color:cs.surface,
-child:TextField(controller:_search,onChanged:(q){setState((){});_deb?.cancel();_deb=Timer(const Duration(milliseconds:150),()=>_searchPlaces(q));},
+child:TextField(controller:_search,onChanged:(q){setState((){});if(!_addingStop&&q.trim().length>=2)_clearRoute();_deb?.cancel();_deb=Timer(const Duration(milliseconds:150),()=>_searchPlaces(q));},
 decoration:InputDecoration(hintText:'Search DriveNav',prefixIcon:const Icon(Icons.search),border:InputBorder.none,
 contentPadding:const EdgeInsets.symmetric(vertical:16),
-suffixIcon:Row(mainAxisSize:MainAxisSize.min,children:[if(_searching)const SizedBox(width:20,height:20,child:CircularProgressIndicator(strokeWidth:2)),if(_search.text.isNotEmpty)IconButton(icon:const Icon(Icons.clear),onPressed:(){_search.clear();setState(()=>_results=[]);}),IconButton(icon:const Icon(Icons.settings),onPressed:_settings)]))));
+suffixIcon:Row(mainAxisSize:MainAxisSize.min,children:[if(_searching)const SizedBox(width:20,height:20,child:CircularProgressIndicator(strokeWidth:2)),if(_search.text.isNotEmpty)IconButton(icon:const Icon(Icons.clear),onPressed:(){_search.clear();setState(()=>_results=[]);_clearRoute();}),IconButton(icon:const Icon(Icons.settings),onPressed:_settings)]))));
 void _settings(){showModalBottomSheet(context:context,builder:(c)=>StatefulBuilder(builder:(c,setS)=>SafeArea(child:Column(mainAxisSize:MainAxisSize.min,children:[
 SwitchListTile(title:const Text('Voice guidance'),value:_voice,onChanged:(v){setState(()=>_voice=v);setS((){});_save();}),
 SwitchListTile(title:const Text('Miles'),value:_miles,onChanged:(v){setState(()=>_miles=v);setS((){});_save();}),
 ListTile(leading:const Icon(Icons.download_for_offline),title:const Text('Offline maps'),subtitle:Text(_offline.isEmpty?'Download area around you':_offline),onTap:(){Navigator.pop(c);_offlineList();}),
-const ListTile(title:Text('DriveNav 1.0.2'),subtitle:Text('OpenStreetMap • OpenFreeMap • OSRM • Photon'))]))));}
+const ListTile(title:Text('DriveNav 1.0.3'),subtitle:Text('OpenStreetMap • OpenFreeMap • OSRM • Photon'))]))));}
 Widget _suggestions(ColorScheme cs)=>Material(elevation:8,color:cs.surface,borderRadius:BorderRadius.circular(24),clipBehavior:Clip.antiAlias,
 child:ConstrainedBox(constraints:const BoxConstraints(maxHeight:360),child:_searching&&_results.isEmpty?
 const ListTile(leading:SizedBox(width:22,height:22,child:CircularProgressIndicator(strokeWidth:2)),title:Text('Searching…')):
