@@ -1,5 +1,5 @@
 name: drivenav
-description: Real-time Flutter navigation app built with Mapbox.
+description: Real-time Flutter navigation app built with Mapbox Navigation SDK.
 publish_to: "none"
 version: 0.1.0+1
 environment:
@@ -7,7 +7,7 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  mapbox_maps_flutter: ^3.37.0
+  flutter_mapbox: ^1.0.0
   geolocator: ^14.2.0
 dev_dependencies:
   flutter_test:
