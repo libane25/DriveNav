@@ -21,7 +21,8 @@ MapLibreMapController?_map;StreamSubscription<Position>?_gps;Position?_pos;bool 
 String _themeMode='auto',_lang='sv',_followMode='tilted',_status='GPS…',_instr='';int _styleKey=0;double? _dLat,_dLon,_dHead,_tLat,_tLon,_tHead;Timer?_smooth,_styleTimer;Symbol?_car;bool _carReady=false;
 Place?_dest;List<Place>_stops=[];String _mode='car';bool _addingStop=false;List<RouteOpt>_routes=[];int _sel=0,_stepIdx=0;List<Place>_recents=[],_favs=[];List<Place>_results=[];
 final _search=TextEditingController();Timer?_deb;final _tts=FlutterTts();DateTime _lastReroute=DateTime(2000),_lastUi=DateTime(2000);String _lastSpoken='',_offline='';bool _downloading=false,_searching=false,_centered=false;int _searchSeq=0;final _catCache=<String,(DateTime,double,double,List<Place>)>{};final _addrCache=<String,(DateTime,List<Place>)>{};Circle?_userDot;Fill?_cone;IconData _resultIcon=Icons.place;String _homeTab='explore';bool _gpsReady=false;
-bool get _sv=>_lang=='sv';String _t(String sv,String en)=>_sv?sv:en;
+bool get _sv=>_lang=='sv';String get _photonLang=>_sv?'en':_lang; // Photon rejects lang=sv (HTTP 400)
+String _t(String sv,String en)=>_sv?sv:en;
 bool get _night=>_themeMode=='night'||(_themeMode=='auto'&&(DateTime.now().hour<7||DateTime.now().hour>=19));
 String get _style=>_night?'https://tiles.openfreemap.org/styles/dark':'https://tiles.openfreemap.org/styles/liberty';
 @override void initState(){super.initState();WidgetsBinding.instance.addObserver(this);_load();_startGps();_armStyleTimer();_smooth=Timer.periodic(const Duration(milliseconds:80),(_)=>_smoothTick());}
@@ -104,42 +105,47 @@ final cached=_addrCache[cacheKey];
 if(cached!=null&&DateTime.now().difference(cached.$1).inMinutes<10){
 if(mounted)setState((){_results=cached.$2;_searching=false;});return;}
 if(mounted)setState(()=>_searching=true);
+// Hard watchdog: spinner can never hang past 2.5s.
+Timer(const Duration(milliseconds:2500),(){if(seq==_searchSeq&&mounted&&_searching)setState(()=>_searching=false);});
+final short=query.length<=3;
 final found=<Place>[];
 // Progressive: Photon (fast) publishes first, Nominatim merges in after.
 // Stale queries are cancelled via seq checks in publish().
 void publish(){
-if(seq!=_searchSeq||!mounted||(!_searching&&_results.isEmpty))return;
+if(seq!=_searchSeq||!mounted)return;
 final seen=<String>{};
 final list=found.where((e)=>seen.add('${e.name}|${e.detail}|${e.lat.toStringAsFixed(3)}|${e.lon.toStringAsFixed(3)}')).toList()
 ..sort((a,b)=>Geolocator.distanceBetween(biasLat,biasLon,a.lat,a.lon).compareTo(Geolocator.distanceBetween(biasLat,biasLon,b.lat,b.lon)));
 found..clear()..addAll(list);
 if(list.isNotEmpty)setState(()=>_results=list.take(8).toList());}
 void merge(List<Place>part){if(part.isEmpty)return;found.addAll(part);publish();}
-Future<void>photon()async{try{final uri=Uri.https('photon.komoot.io','/api/',{'q':query,'limit':'10','lang':_lang,'lat':'$biasLat','lon':'$biasLon','zoom':'12','location_bias_scale':'0.2'});
-final res=await http.get(uri).timeout(const Duration(seconds:3));
+Future<void>photon()async{try{final uri=Uri.https('photon.komoot.io','/api/',{'q':query,'limit':'10','lang':_photonLang,'lat':'$biasLat','lon':'$biasLon','zoom':'12','location_bias_scale':'0.2'});
+final res=await http.get(uri).timeout(Duration(milliseconds:short?2000:2500));
 if(res.statusCode!=200)return;
 merge(((jsonDecode(res.body)['features']as List?)??[]).map((f){final pr=f['properties']as Map;final co=f['geometry']['coordinates']as List;
 final street=[pr['street'],pr['housenumber']].where((e)=>e!=null&&'$e'.isNotEmpty).join(' ');
 final name=(pr['name']??(street.isNotEmpty?street:null)??pr['city']??'Place').toString();
 final detail=[if(street.isNotEmpty&&street!=name)street,pr['district'],pr['city'],pr['county'],pr['postcode'],pr['country']].where((e)=>e!=null&&'$e'.isNotEmpty&&'$e'!=name).join(', ');
 return Place(name,detail,(co[1]as num).toDouble(),(co[0]as num).toDouble());}).toList());}catch(_){}}
-Future<void>nominatim()async{try{final uri=Uri.https('nominatim.openstreetmap.org','/search',{'q':query,'format':'jsonv2','limit':'10','addressdetails':'1','accept-language':_lang,'viewbox':'${biasLon-1},${biasLat+0.6},${biasLon+1},${biasLat-0.6}','bounded':'0'});
-final res=await http.get(uri,headers:{'User-Agent':'DriveNav/1.0.8 (libane25/DriveNav)'}).timeout(const Duration(seconds:3));
+Future<void>nominatim()async{try{final uri=Uri.https('nominatim.openstreetmap.org','/search',{'q':query,'format':'jsonv2','limit':'10','addressdetails':'1','accept-language':_lang,'viewbox':short?'${biasLon-0.35},${biasLat+0.2},${biasLon+0.35},${biasLat-0.2}':'${biasLon-1},${biasLat+0.6},${biasLon+1},${biasLat-0.6}','bounded':short?'1':'0',if(short)'countrycodes':'se'});
+final res=await http.get(uri,headers:{'User-Agent':'DriveNav/1.0.9 (libane25/DriveNav)'}).timeout(const Duration(milliseconds:2500));
 if(res.statusCode!=200)return;
 merge((jsonDecode(res.body)as List).map((f){final disp='${f['display_name']??''}';final addr=f['address']as Map? ??{};
 final street=[addr['road'],addr['house_number']].where((e)=>e!=null&&'$e'.isNotEmpty).join(' ');
 final name='${f['name']??''}'.isNotEmpty?'${f['name']}':(street.isNotEmpty?street:disp.split(',').first);
 final detail=disp.split(',').skip(1).take(4).join(',').trim();
 return Place(name,detail,double.parse('${f['lat']}'),double.parse('${f['lon']}'));}).toList());}catch(_){}}
+if(short){
+await photon().timeout(const Duration(milliseconds:2200),onTimeout:(){});
+if(found.isEmpty&&seq==_searchSeq)await nominatim().timeout(const Duration(milliseconds:2000),onTimeout:(){});
+}else{
 final jobs=[photon(),nominatim()];var pending=2;
 final tracked=jobs.map((j)=>j.whenComplete(()=>pending--)).toList();
-// Early finish: once Photon gave a full list, only wait 800ms more for
-// Nominatim instead of blocking on it; late results still merge in.
-final deadline=DateTime.now().add(const Duration(milliseconds:3200));
+final deadline=DateTime.now().add(const Duration(milliseconds:2600));
 while(pending>0&&seq==_searchSeq&&DateTime.now().isBefore(deadline)){
 if(found.length>=5&&pending==1){
-await Future.any([tracked.last,Future.delayed(const Duration(milliseconds:800))]);break;}
-await Future.any([...tracked,Future.delayed(const Duration(milliseconds:100))]);}
+await Future.any([tracked.last,Future.delayed(const Duration(milliseconds:600))]);break;}
+await Future.any([...tracked,Future.delayed(const Duration(milliseconds:100))]);}}
 if(seq!=_searchSeq||!mounted)return;
 publish();
 if(_results.isNotEmpty){
@@ -189,7 +195,7 @@ Future<List<Place>>overpass(int radius)async{
 final q='[out:json][timeout:3];(node[$sel](around:$radius,$lat,$lon);way[$sel](around:$radius,$lat,$lon););out center tags 80;';
 final done=Completer<List<Place>>();var pending=2;
 for(final host in ['https://overpass-api.de/api/interpreter','https://overpass.kumi.systems/api/interpreter']){
-http.post(Uri.parse(host),headers:{'User-Agent':'DriveNav/1.0.8 (libane25/DriveNav)'},body:{'data':q})
+http.post(Uri.parse(host),headers:{'User-Agent':'DriveNav/1.0.9 (libane25/DriveNav)'},body:{'data':q})
 .timeout(const Duration(seconds:3)).then((res){
 if(done.isCompleted)return;
 if(res.statusCode!=200){if(--pending==0)done.complete([]);return;}
@@ -211,7 +217,7 @@ Future<void>one(String query)async{try{
 final uri=Uri.https('nominatim.openstreetmap.org','/search',{'q':query,'format':'jsonv2','limit':'30',
 'addressdetails':'1','accept-language':_lang,'bounded':'1',
 'viewbox':'${lon-dLon},${lat+dLat},${lon+dLon},${lat-dLat}'});
-final res=await http.get(uri,headers:{'User-Agent':'DriveNav/1.0.8 (libane25/DriveNav)'}).timeout(const Duration(seconds:3));
+final res=await http.get(uri,headers:{'User-Agent':'DriveNav/1.0.9 (libane25/DriveNav)'}).timeout(const Duration(seconds:3));
 if(res.statusCode!=200)return;
 merge((jsonDecode(res.body)as List).map((f){
 final disp='${f['display_name']??''}';
@@ -222,7 +228,7 @@ await Future.wait(nomQ.map(one));}
 Future<void>photon(int radius)async{
 final dLat=radius/111320,dLon=radius/(111320*cos(lat*pi/180));
 Future<void>one(String query)async{try{
-final uri=Uri.https('photon.komoot.io','/api/',{'q':query,'osm_tag':phoTag,'limit':'20','lang':_lang,
+final uri=Uri.https('photon.komoot.io','/api/',{'q':query,'osm_tag':phoTag,'limit':'20','lang':_photonLang,
 'lat':'$lat','lon':'$lon','bbox':'${lon-dLon},${lat-dLat},${lon+dLon},${lat+dLat}'});
 final res=await http.get(uri).timeout(const Duration(seconds:3));
 if(res.statusCode!=200)return;
@@ -368,7 +374,7 @@ selected:{_lang},onSelectionChanged:(v){_applyLang(v.first);setS((){});})),
 SwitchListTile(title:Text(_t('Röstvägledning','Voice guidance')),value:_voice,onChanged:(v){setState(()=>_voice=v);setS((){});_save();}),
 SwitchListTile(title:Text(_t('Miles','Miles')),value:_miles,onChanged:(v){setState(()=>_miles=v);setS((){});_save();}),
 ListTile(leading:const Icon(Icons.download_for_offline),title:Text(_t('Offlinekartor','Offline maps')),subtitle:Text(_offline.isEmpty?_t('Ladda ner område runt dig','Download area around you'):_offline),onTap:(){Navigator.pop(c);_offlineList();}),
-const ListTile(title:Text('DriveNav 1.0.8'),subtitle:Text('OpenStreetMap • OpenFreeMap • OSRM • Photon'))]))));}
+const ListTile(title:Text('DriveNav 1.0.9'),subtitle:Text('OpenStreetMap • OpenFreeMap • OSRM • Photon'))]))));}
 Widget _suggestions(ColorScheme cs)=>Material(elevation:8,color:cs.surface,borderRadius:BorderRadius.circular(24),clipBehavior:Clip.antiAlias,
 child:ConstrainedBox(constraints:const BoxConstraints(maxHeight:360),child:_searching&&_results.isEmpty?
 ListTile(leading:const SizedBox(width:22,height:22,child:CircularProgressIndicator(strokeWidth:2)),title:Text(_t('Söker…','Searching…'))):
