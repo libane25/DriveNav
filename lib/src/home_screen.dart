@@ -110,7 +110,7 @@ final name=(pr['name']??(street.isNotEmpty?street:null)??pr['city']??'Place').to
 final detail=[if(street.isNotEmpty&&street!=name)street,pr['district'],pr['city'],pr['county'],pr['postcode'],pr['country']].where((e)=>e!=null&&'$e'.isNotEmpty&&'$e'!=name).join(', ');
 return Place(name,detail,(co[1]as num).toDouble(),(co[0]as num).toDouble());}).toList();}catch(_){return[];}}
 Future<List<Place>>nominatim()async{try{final uri=Uri.https('nominatim.openstreetmap.org','/search',{'q':query,'format':'jsonv2','limit':'10','addressdetails':'1','accept-language':_lang,'viewbox':'${biasLon-1},${biasLat+0.6},${biasLon+1},${biasLat-0.6}','bounded':'0'});
-final res=await http.get(uri,headers:{'User-Agent':'DriveNav/1.0.5 (libane25/DriveNav)'}).timeout(const Duration(seconds:8));
+final res=await http.get(uri,headers:{'User-Agent':'DriveNav/1.0.6 (libane25/DriveNav)'}).timeout(const Duration(seconds:8));
 if(res.statusCode!=200)return[];
 return (jsonDecode(res.body)as List).map((f){final disp='${f['display_name']??''}';final addr=f['address']as Map? ??{};
 final street=[addr['road'],addr['house_number']].where((e)=>e!=null&&'$e'.isNotEmpty).join(' ');
@@ -132,16 +132,18 @@ final lat=_pos!.latitude,lon=_pos!.longitude;
 final sel=switch(key){'fuel'=>'"amenity"="fuel"','food'=>'"amenity"~"^(restaurant|fast_food|cafe)\$"',
 'parking'=>'"amenity"="parking"','charging'=>'"amenity"="charging_station"',
 _=>'"tourism"~"^(hotel|motel|hostel|guest_house)\$"'};
-final nomQ=switch(key){'fuel'=>['fuel'],'food'=>['restaurant',"McDonald's",'KFC','MAX Burgers','Burger King'],
+final nomQ=switch(key){'fuel'=>['fuel'],'food'=>['restaurant','fast food','cafe'],
+'parking'=>['parking'],'charging'=>['charging station'],_=>['hotel']};
+final phoQs=switch(key){'fuel'=>['OKQ8','Circle K','Preem','St1','Ingo','Shell'],
+'food'=>['somali',"McDonald's",'KFC','MAX Burgers','Burger King'],
 'parking'=>['parking'],'charging'=>['charging station'],_=>['hotel']};
 final phoTag=switch(key){'fuel'=>'amenity:fuel','food'=>'amenity:restaurant','parking'=>'amenity:parking',
 'charging'=>'amenity:charging_station',_=>'tourism:hotel'};
-final phoQ=switch(key){'fuel'=>'fuel','food'=>'restaurant','parking'=>'parking','charging'=>'charging station',_=>'hotel'};
 double dist(Place e)=>Geolocator.distanceBetween(lat,lon,e.lat,e.lon);
 Future<List<Place>>overpass(int radius)async{
 final q='[out:json][timeout:12];(node[$sel](around:$radius,$lat,$lon);way[$sel](around:$radius,$lat,$lon);relation[$sel](around:$radius,$lat,$lon););out center tags 80;';
 for(final host in ['https://overpass-api.de/api/interpreter','https://overpass.kumi.systems/api/interpreter']){
-try{final res=await http.post(Uri.parse(host),headers:{'User-Agent':'DriveNav/1.0.5 (libane25/DriveNav)'},body:{'data':q}).timeout(const Duration(seconds:11));
+try{final res=await http.post(Uri.parse(host),headers:{'User-Agent':'DriveNav/1.0.6 (libane25/DriveNav)'},body:{'data':q}).timeout(const Duration(seconds:9));
 if(res.statusCode!=200)continue;
 final els=(jsonDecode(res.body)['elements']as List?)??[];
 return els.map((e){final t=(e['tags']as Map?)??{};final c=e['center']as Map?;
@@ -157,10 +159,10 @@ return[];}
 Future<List<Place>>nominatim(int radius)async{
 final dLat=radius/111320,dLon=radius/(111320*cos(lat*pi/180));
 Future<List<Place>>one(String query)async{try{
-final uri=Uri.https('nominatim.openstreetmap.org','/search',{'q':query,'format':'jsonv2','limit':'20',
+final uri=Uri.https('nominatim.openstreetmap.org','/search',{'q':query,'format':'jsonv2','limit':'30',
 'addressdetails':'1','accept-language':_lang,'bounded':'1',
 'viewbox':'${lon-dLon},${lat+dLat},${lon+dLon},${lat-dLat}'});
-final res=await http.get(uri,headers:{'User-Agent':'DriveNav/1.0.5 (libane25/DriveNav)'}).timeout(const Duration(seconds:8));
+final res=await http.get(uri,headers:{'User-Agent':'DriveNav/1.0.6 (libane25/DriveNav)'}).timeout(const Duration(seconds:8));
 if(res.statusCode!=200)return[];
 return (jsonDecode(res.body)as List).map((f){
 final disp='${f['display_name']??''}';
@@ -168,9 +170,11 @@ final name='${f['name']??''}'.isNotEmpty?'${f['name']}':disp.split(',').first;
 return Place(name,disp.split(',').skip(1).take(3).join(',').trim(),
 double.parse('${f['lat']}'),double.parse('${f['lon']}'));}).toList();}catch(_){return[];}}
 final all=await Future.wait(nomQ.map(one));return all.expand((e)=>e).toList();}
-Future<List<Place>>photon()async{try{
-final uri=Uri.https('photon.komoot.io','/api/',{'q':phoQ,'osm_tag':phoTag,'limit':'30','lang':_lang,
-'lat':'$lat','lon':'$lon','zoom':'12','location_bias_scale':'0.2'});
+Future<List<Place>>photon(int radius)async{
+final dLat=radius/111320,dLon=radius/(111320*cos(lat*pi/180));
+Future<List<Place>>one(String query)async{try{
+final uri=Uri.https('photon.komoot.io','/api/',{'q':query,'osm_tag':phoTag,'limit':'20','lang':_lang,
+'lat':'$lat','lon':'$lon','bbox':'${lon-dLon},${lat-dLat},${lon+dLon},${lat+dLat}'});
 final res=await http.get(uri).timeout(const Duration(seconds:7));
 if(res.statusCode!=200)return[];
 return ((jsonDecode(res.body)['features']as List?)??[]).map((f){
@@ -178,17 +182,18 @@ final pr=f['properties']as Map;final co=f['geometry']['coordinates']as List;
 final detail=[pr['street'],pr['district'],pr['city']].where((x)=>x!=null&&'$x'.isNotEmpty).join(', ');
 return Place('${pr['name']??label}',detail.isEmpty?label:detail,
 (co[1]as num).toDouble(),(co[0]as num).toDouble());}).toList();}catch(_){return[];}}
+final all=await Future.wait(phoQs.map(one));return all.expand((e)=>e).toList();}
 List<Place>found=[];
-for(final radius in [key=='hotel'?20000:7000,20000]){
-final parts=await Future.wait([overpass(radius),nominatim(radius),if(radius<20000)photon()]);
-found=[...found,...parts.expand((e)=>e)].where((e)=>dist(e)<=25000).toList();
+for(final radius in key=='hotel'?[5000,20000]:[1500,3000,7000,20000]){
+final parts=await Future.wait([if(radius<=7000)overpass(radius),nominatim(radius),photon(radius)]);
+found=[...found,...parts.expand((e)=>e)].where((e)=>dist(e)<=25000&&(key=='parking'||e.name.trim().isNotEmpty&&e.name!=label)).toList();
 final seen=<String>{};
-found=found.where((e)=>seen.add('${e.name.toLowerCase()}|${e.lat.toStringAsFixed(3)}|${e.lon.toStringAsFixed(3)}')).toList();
-if(found.length>=5||seq!=_searchSeq)break;}
+found=found.where((e)=>seen.add('${e.lat.toStringAsFixed(4)}|${e.lon.toStringAsFixed(4)}')).toList();
+if(found.where((e)=>dist(e)<=radius*1.5).length>=8||seq!=_searchSeq)break;}
 if(seq!=_searchSeq||!mounted)return;
 const chains=['mcdonald','kfc','max burgers','max ','burger king','subway','pizza hut','domino','sibylla','espresso house','starbucks'];
 bool isChain(Place e)=>key=='food'&&chains.any((c)=>e.name.toLowerCase().contains(c));
-found.sort((a,b)=>(dist(a)*(isChain(a)?0.55:1)).compareTo(dist(b)*(isChain(b)?0.55:1)));
+found.sort((a,b)=>(dist(a)*(isChain(a)?0.85:1)).compareTo(dist(b)*(isChain(b)?0.85:1)));
 setState((){_results=found.take(12).toList();_searching=false;});}
 Future<void>_route(Place dest,{bool keepNav=false})async{
 if(_pos==null||_map==null||!_loaded){setState(()=>_status=_t('Väntar på GPS','Waiting for GPS'));return;}
@@ -252,7 +257,7 @@ Padding(padding:const EdgeInsets.only(right:8),child:Material(elevation:3,border
 child:ActionChip(avatar:Icon(cat.$3,size:17,color:cs.primary),label:Text(cat.$1),side:BorderSide.none,
 backgroundColor:Colors.transparent,onPressed:()=>_searchCategory(cat.$2,cat.$1,cat.$3))))]))]))),
 if(!_nav&&_search.text.trim().length>=2)Positioned(left:14,right:14,top:150,child:_suggestions(cs)),
-Positioned(right:14,top:_nav?170:150,child:Column(children:[
+if(_nav||_search.text.trim().length<2)Positioned(right:14,top:_nav?170:150,child:Column(children:[
 _mapBtn(Icons.explore,()async{await _map?.animateCamera(CameraUpdate.bearingTo(0));}),
 const SizedBox(height:10),_mapBtn(Icons.layers,_layers),const SizedBox(height:10),
 if(_nav)...[_mapBtn(Icons.route,()=>_overview()),const SizedBox(height:10),
@@ -306,7 +311,7 @@ selected:{_lang},onSelectionChanged:(v){_applyLang(v.first);setS((){});})),
 SwitchListTile(title:Text(_t('Röstvägledning','Voice guidance')),value:_voice,onChanged:(v){setState(()=>_voice=v);setS((){});_save();}),
 SwitchListTile(title:Text(_t('Miles','Miles')),value:_miles,onChanged:(v){setState(()=>_miles=v);setS((){});_save();}),
 ListTile(leading:const Icon(Icons.download_for_offline),title:Text(_t('Offlinekartor','Offline maps')),subtitle:Text(_offline.isEmpty?_t('Ladda ner område runt dig','Download area around you'):_offline),onTap:(){Navigator.pop(c);_offlineList();}),
-const ListTile(title:Text('DriveNav 1.0.5'),subtitle:Text('OpenStreetMap • OpenFreeMap • OSRM • Photon'))]))));}
+const ListTile(title:Text('DriveNav 1.0.6'),subtitle:Text('OpenStreetMap • OpenFreeMap • OSRM • Photon'))]))));}
 Widget _suggestions(ColorScheme cs)=>Material(elevation:8,color:cs.surface,borderRadius:BorderRadius.circular(24),clipBehavior:Clip.antiAlias,
 child:ConstrainedBox(constraints:const BoxConstraints(maxHeight:360),child:_searching&&_results.isEmpty?
 ListTile(leading:const SizedBox(width:22,height:22,child:CircularProgressIndicator(strokeWidth:2)),title:Text(_t('Söker…','Searching…'))):
