@@ -126,9 +126,8 @@ class _HomeScreenState extends State<HomeScreen> {
         setState(() {
           _instruction = progress.currentStepInstruction ??
               'Continue following the route';
-          _distanceRemaining = progress.distance;
-          _durationRemaining = progress.duration;
         });
+        await _refreshRouteMetrics();
         break;
       case MapBoxEvent.on_arrival:
         setState(() {
