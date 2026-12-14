@@ -63,15 +63,24 @@ const ListTile(title:Text('Offline maps'),subtitle:Text('Downloaded areas work w
 if(regions.isEmpty)const ListTile(title:Text('No offline areas yet')),
 ...regions.map((r)=>ListTile(leading:const Icon(Icons.download_done),title:Text('${r.metadata['name']??'Area'}'),subtitle:Text('Zoom ${r.definition.minZoom.round()}–${r.definition.maxZoom.round()}'),trailing:IconButton(icon:const Icon(Icons.delete),onPressed:()async{await deleteOfflineRegion(r.id);if(c.mounted)Navigator.pop(c);setState(()=>_offline='Offline area deleted');}))),
 ListTile(leading:_downloading?const CircularProgressIndicator():const Icon(Icons.download),title:Text(_downloading?'Downloading…':'Download area around me'),subtitle:Text(_offline.isEmpty?'About 50 × 50 km, zoom 10–15':_offline),onTap:_downloading?null:(){Navigator.pop(c);_downloadOffline();})])));}catch(_){setState(()=>_offline='Offline maps unavailable');}}
-Future<void>_searchPlaces(String q)async{final seq=++_searchSeq;if(q.trim().length<2){setState((){_results=[];_searching=false;});return;}
-setState(()=>_searching=true);
-try{final uri=Uri.https('photon.komoot.io','/api/',{'q':q,'limit':'8','lang':'en',if(_pos!=null)'lat':'${_pos!.latitude}',if(_pos!=null)'lon':'${_pos!.longitude}'});
-final res=await http.get(uri).timeout(const Duration(seconds:8));if(seq!=_searchSeq||!mounted)return;if(res.statusCode!=200){setState(()=>_searching=false);return;}
-final feats=(jsonDecode(res.body)['features']as List);
-setState((){_results=feats.map((f){final pr=f['properties']as Map;final co=f['geometry']['coordinates']as List;
+Future<void>_searchPlaces(String q)async{final seq=++_searchSeq;final query=q.trim();if(query.length<2){if(mounted)setState((){_results=[];_searching=false;});return;}
+if(mounted)setState(()=>_searching=true);
+List<Place>found=[];
+try{final uri=Uri.https('photon.komoot.io','/api/',{'q':query,'limit':'10','lang':'en',if(_pos!=null)'lat':'${_pos!.latitude}',if(_pos!=null)'lon':'${_pos!.longitude}'});
+final res=await http.get(uri).timeout(const Duration(seconds:6));
+if(res.statusCode==200){final feats=(jsonDecode(res.body)['features']as List? ??[]);
+found=feats.map((f){final pr=f['properties']as Map;final co=f['geometry']['coordinates']as List;
 final name=(pr['name']??pr['street']??pr['city']??'Place').toString();
-final detail=[pr['street'],pr['housenumber'],pr['city'],pr['country']].where((e)=>e!=null&&'$e'.isNotEmpty).join(', ');
-return Place(name,detail,(co[1]as num).toDouble(),(co[0]as num).toDouble());}).toList();_searching=false;});}catch(_){if(seq==_searchSeq&&mounted)setState(()=>_searching=false);}}
+final detail=[pr['street'],pr['housenumber'],pr['district'],pr['city'],pr['postcode'],pr['country']].where((e)=>e!=null&&'$e'.isNotEmpty&&'$e'!=name).join(', ');
+return Place(name,detail,(co[1]as num).toDouble(),(co[0]as num).toDouble());}).toList();}}catch(_){}
+if(found.isEmpty){try{final uri=Uri.https('nominatim.openstreetmap.org','/search',{'q':query,'format':'jsonv2','limit':'10','addressdetails':'1','accept-language':'en'});
+final res=await http.get(uri,headers:{'User-Agent':'DriveNav/1.0.2 (libane25/DriveNav)'}).timeout(const Duration(seconds:8));
+if(res.statusCode==200){found=(jsonDecode(res.body)as List).map((f){final disp='${f['display_name']??''}';final name='${f['name']??''}'.isNotEmpty?'${f['name']}':disp.split(',').first;
+final detail=disp.split(',').skip(1).take(4).join(',').trim();
+return Place(name,detail,double.parse('${f['lat']}'),double.parse('${f['lon']}'));}).toList();}}catch(_){}}
+if(seq!=_searchSeq||!mounted)return;
+final seen=<String>{};found=found.where((e)=>seen.add('${e.name}|${e.detail}|${e.lat.toStringAsFixed(3)}|${e.lon.toStringAsFixed(3)}')).take(8).toList();
+setState((){_results=found;_searching=false;});}
 Future<void>_route(Place dest,{bool keepNav=false})async{
 if(_pos==null||_map==null||!_loaded){setState(()=>_status='Waiting for GPS');return;}
 setState((){_busy=true;_dest=dest;_status='Finding route…';});
@@ -111,6 +120,7 @@ onMapCreated:(c)=>_map=c,onStyleLoadedCallback:(){_loaded=true;_userDot=null;if(
 onMapLongClick:(_,c)=>_route(Place('Dropped pin','${c.latitude.toStringAsFixed(5)}, ${c.longitude.toStringAsFixed(5)}',c.latitude,c.longitude)))),
 if(_nav)_navBanner(cs),
 if(!_nav)SafeArea(child:Padding(padding:const EdgeInsets.all(14),child:_searchPill(cs))),
+if(!_nav&&_search.text.trim().length>=2)Positioned(left:14,right:14,top:92,child:_suggestions(cs)),
 Positioned(right:14,top:_nav?170:150,child:Column(children:[
 _mapBtn(Icons.explore,()async{await _map?.animateCamera(CameraUpdate.bearingTo(0));}),
 const SizedBox(height:10),_mapBtn(Icons.layers,_layers),const SizedBox(height:10),
@@ -128,7 +138,7 @@ ListTile(leading:const Icon(Icons.light_mode),title:const Text('Light'),onTap:()
 ListTile(leading:const Icon(Icons.dark_mode),title:const Text('Bright'),onTap:(){setState(()=>_style='https://tiles.openfreemap.org/styles/bright');Navigator.pop(c);}),
 const Padding(padding:EdgeInsets.all(16),child:Text('Satellite / live traffic: no free source yet',style:TextStyle(color:Colors.grey)))])));}
 Widget _searchPill(ColorScheme cs)=>Material(elevation:4,borderRadius:BorderRadius.circular(28),color:cs.surface,
-child:TextField(controller:_search,onChanged:(q){setState((){});_deb?.cancel();_deb=Timer(const Duration(milliseconds:250),()=>_searchPlaces(q));},
+child:TextField(controller:_search,onChanged:(q){setState((){});_deb?.cancel();_deb=Timer(const Duration(milliseconds:150),()=>_searchPlaces(q));},
 decoration:InputDecoration(hintText:'Search DriveNav',prefixIcon:const Icon(Icons.search),border:InputBorder.none,
 contentPadding:const EdgeInsets.symmetric(vertical:16),
 suffixIcon:Row(mainAxisSize:MainAxisSize.min,children:[if(_searching)const SizedBox(width:20,height:20,child:CircularProgressIndicator(strokeWidth:2)),if(_search.text.isNotEmpty)IconButton(icon:const Icon(Icons.clear),onPressed:(){_search.clear();setState(()=>_results=[]);}),IconButton(icon:const Icon(Icons.settings),onPressed:_settings)]))));
@@ -136,16 +146,22 @@ void _settings(){showModalBottomSheet(context:context,builder:(c)=>StatefulBuild
 SwitchListTile(title:const Text('Voice guidance'),value:_voice,onChanged:(v){setState(()=>_voice=v);setS((){});_save();}),
 SwitchListTile(title:const Text('Miles'),value:_miles,onChanged:(v){setState(()=>_miles=v);setS((){});_save();}),
 ListTile(leading:const Icon(Icons.download_for_offline),title:const Text('Offline maps'),subtitle:Text(_offline.isEmpty?'Download area around you':_offline),onTap:(){Navigator.pop(c);_offlineList();}),
-const ListTile(title:Text('DriveNav 1.0.1'),subtitle:Text('OpenStreetMap • OpenFreeMap • OSRM • Photon'))]))));}
+const ListTile(title:Text('DriveNav 1.0.2'),subtitle:Text('OpenStreetMap • OpenFreeMap • OSRM • Photon'))]))));}
+Widget _suggestions(ColorScheme cs)=>Material(elevation:8,color:cs.surface,borderRadius:BorderRadius.circular(24),clipBehavior:Clip.antiAlias,
+child:ConstrainedBox(constraints:const BoxConstraints(maxHeight:360),child:_searching&&_results.isEmpty?
+const ListTile(leading:SizedBox(width:22,height:22,child:CircularProgressIndicator(strokeWidth:2)),title:Text('Searching…')):
+_results.isEmpty?const ListTile(leading:Icon(Icons.search_off),title:Text('No places found'),subtitle:Text('Try a street, area or city')):
+ListView(shrinkWrap:true,padding:const EdgeInsets.symmetric(vertical:6),children:[
+for(final p in _results)ListTile(leading:CircleAvatar(backgroundColor:cs.primaryContainer,child:Icon(Icons.place,color:cs.onPrimaryContainer)),
+title:Text(p.name,maxLines:1,overflow:TextOverflow.ellipsis),subtitle:p.detail.isEmpty?null:Text(p.detail,maxLines:1,overflow:TextOverflow.ellipsis),
+trailing:_pos==null?null:Text(_dist(Geolocator.distanceBetween(_pos!.latitude,_pos!.longitude,p.lat,p.lon)),style:TextStyle(color:cs.onSurfaceVariant,fontSize:12)),
+onTap:(){_search.text=p.name;setState(()=>_results=[]);FocusScope.of(context).unfocus();_route(p);})])));
 Widget _sheet(ColorScheme cs)=>DraggableScrollableSheet(initialChildSize:_dest==null?0.34:0.46,minChildSize:0.16,maxChildSize:0.82,expand:false,
 builder:(c,scroll)=>Material(color:cs.surface,borderRadius:const BorderRadius.vertical(top:Radius.circular(28)),elevation:8,
 child:ListView(controller:scroll,padding:const EdgeInsets.fromLTRB(18,10,18,24),children:[
 Center(child:Container(width:42,height:5,decoration:BoxDecoration(color:cs.outlineVariant,borderRadius:BorderRadius.circular(3)))),
 const SizedBox(height:12),
-if(_results.isNotEmpty)...[Text('Results',style:Theme.of(context).textTheme.titleMedium),
-..._results.map((p)=>ListTile(leading:const CircleAvatar(child:Icon(Icons.place)),title:Text(p.name),subtitle:Text(p.detail),
-onTap:(){setState(()=>_results=[]);FocusScope.of(context).unfocus();_route(p);}))]
-else if(_dest!=null&&_routes.isNotEmpty)..._placeCard(cs)
+if(_dest!=null&&_routes.isNotEmpty)..._placeCard(cs)
 else...[
 Row(children:[Expanded(child:Text('DriveNav',style:Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight:FontWeight.bold))),
 Chip(label:Text(_status))]),
