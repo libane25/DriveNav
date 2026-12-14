@@ -3,7 +3,9 @@ plugins {
     id("kotlin-android")
     id("dev.flutter.flutter-gradle-plugin")
 }
-val mapboxPublicToken = providers.gradleProperty("MAPBOX_PUBLIC_TOKEN").orNull ?: ""
+val mapboxPublicToken = providers.gradleProperty("MAPBOX_PUBLIC_TOKEN").orNull
+    ?: System.getenv("MAPBOX_PUBLIC_TOKEN")
+    ?: ""
 android {
     namespace = "com.libane.drivenav"
     compileSdk = 36
