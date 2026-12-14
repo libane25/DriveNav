@@ -29,6 +29,7 @@ jobs:
       - run: flutter analyze
       - run: flutter test
       - name: Generate Android Gradle wrapper
+        if: ${{ env.MAPBOX_DOWNLOADS_TOKEN != '' && env.MAPBOX_PUBLIC_TOKEN != '' }}
         working-directory: android
         run: gradle wrapper --gradle-version 8.12.1
       - name: Build debug APK
