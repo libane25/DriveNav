@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_mapbox/flutter_mapbox.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:http/http.dart' as http;
+import 'package:maplibre_gl/maplibre_gl.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -12,39 +14,25 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  MapBoxNavigationViewController? _controller;
-  StreamSubscription<Position>? _gpsSubscription;
-  Position? _gpsPosition;
-  String _status = 'Starting GPS…';
-  String _instruction = 'Long-press the map to choose a destination';
-  double? _distanceRemaining;
-  double? _durationRemaining;
-  bool _navigationRunning = false;
-  String? _gpsWarning;
+  static const _mapStyle = 'https://tiles.openfreemap.org/styles/liberty';
 
-  late final MapBoxOptions _options = MapBoxOptions(
-        initialLatitude: 59.3293,
-        initialLongitude: 18.0686,
-        zoom: 15.5,
-        tilt: 52,
-        bearing: 0,
-        language: 'sv',
-        mode: MapBoxNavigationMode.drivingWithTraffic,
-        units: VoiceUnits.metric,
-        alternatives: true,
-        voiceInstructionsEnabled: true,
-        bannerInstructionsEnabled: true,
-        longPressDestinationEnabled: true,
-        enableFreeDriveMode: true,
-        simulateRoute: false,
-        mapStyleUrlDay: 'mapbox://styles/mapbox/navigation-day-v1',
-        mapStyleUrlNight: 'mapbox://styles/mapbox/navigation-night-v1',
-      );
+  MapLibreMapController? _map;
+  StreamSubscription<Position>? _gpsSubscription;
+  Position? _position;
+  LatLng? _destination;
+  bool _styleLoaded = false;
+  bool _requestInProgress = false;
+  String _status = 'Waiting for GPS…';
+  String _instruction = 'Long-press the map to choose a destination';
+  double? _distance;
+  double? _duration;
+  double? _accuracy;
+  List<LatLng> _routePoints = [];
 
   @override
   void initState() {
     super.initState();
-    _startGpsQualityMonitor();
+    _startGps();
   }
 
   @override
@@ -53,10 +41,10 @@ class _HomeScreenState extends State<HomeScreen> {
     super.dispose();
   }
 
-  Future<void> _startGpsQualityMonitor() async {
+  Future<void> _startGps() async {
     try {
       if (!await Geolocator.isLocationServiceEnabled()) {
-        setState(() => _gpsWarning = 'Location services are turned off.');
+        if (mounted) setState(() => _status = 'Turn on location services');
         return;
       }
       var permission = await Geolocator.checkPermission();
@@ -65,9 +53,10 @@ class _HomeScreenState extends State<HomeScreen> {
       }
       if (permission == LocationPermission.denied ||
           permission == LocationPermission.deniedForever) {
-        setState(() => _gpsWarning = 'Allow precise location for navigation.');
+        if (mounted) setState(() => _status = 'Location permission required');
         return;
       }
+
       const settings = LocationSettings(
         accuracy: LocationAccuracy.bestForNavigation,
         distanceFilter: 3,
@@ -77,107 +66,165 @@ class _HomeScreenState extends State<HomeScreen> {
         (position) {
           if (!mounted) return;
           setState(() {
-            _gpsPosition = position;
-            _gpsWarning = null;
+            _position = position;
+            _accuracy = position.accuracy;
+            if (_status == 'Waiting for GPS…') _status = 'GPS ready';
           });
         },
         onError: (Object error) {
-          if (mounted) setState(() => _gpsWarning = error.toString());
+          if (mounted) setState(() => _status = 'GPS error: $error');
         },
       );
       final last = await Geolocator.getLastKnownPosition();
-      if (last != null && mounted) setState(() => _gpsPosition = last);
+      if (last != null && mounted) {
+        setState(() {
+          _position = last;
+          _accuracy = last.accuracy;
+        });
+      }
     } catch (error) {
-      if (mounted) setState(() => _gpsWarning = error.toString());
+      if (mounted) setState(() => _status = 'GPS error: $error');
     }
   }
 
-  Future<void> _onNavigationViewCreated(
-    MapBoxNavigationViewController controller,
-  ) async {
-    _controller = controller;
-    await controller.initialize();
-    if (!mounted) return;
-    setState(() => _status = 'GPS navigation ready');
+  void _onMapCreated(MapLibreMapController controller) {
+    _map = controller;
   }
 
-  Future<void> _onRouteEvent(RouteEvent event) async {
-    if (!mounted) return;
-    switch (event.eventType) {
-      case MapBoxEvent.route_building:
-        setState(() => _status = 'Finding the best route…');
-        break;
-      case MapBoxEvent.route_built:
-        setState(() => _status = 'Route ready');
-        await _refreshRouteMetrics();
-        break;
-      case MapBoxEvent.route_build_failed:
-        setState(() => _status = 'Could not build route');
-        break;
-      case MapBoxEvent.navigation_running:
-        setState(() {
-          _navigationRunning = true;
-          _status = 'Navigating';
-        });
-        break;
-      case MapBoxEvent.progress_change:
-        final progress = event.data as RouteProgressEvent;
-        setState(() {
-          _instruction = progress.currentStepInstruction ??
-              'Continue following the route';
-        });
-        await _refreshRouteMetrics();
-        break;
-      case MapBoxEvent.on_arrival:
-        setState(() {
-          _navigationRunning = false;
-          _status = 'You have arrived';
-          _instruction = 'Destination reached';
-        });
-        break;
-      case MapBoxEvent.navigation_finished:
-      case MapBoxEvent.navigation_cancelled:
-        setState(() {
-          _navigationRunning = false;
-          _status = 'Navigation ended';
-        });
-        break;
-      default:
-        break;
+  void _onStyleLoaded() {
+    _styleLoaded = true;
+    _showCurrentLocation();
+  }
+
+  Future<void> _showCurrentLocation() async {
+    final map = _map;
+    final position = _position;
+    if (!_styleLoaded || map == null || position == null) return;
+    await map.animateCamera(
+      CameraUpdate.newLatLngZoom(
+        LatLng(position.latitude, position.longitude),
+        15.5,
+      ),
+      duration: const Duration(milliseconds: 700),
+    );
+  }
+
+  Future<void> _chooseDestination(Point<double> _, LatLng coordinate) async {
+    final origin = _position;
+    final map = _map;
+    if (origin == null || map == null || !_styleLoaded) {
+      setState(() => _status = 'Waiting for a GPS fix before routing');
+      return;
     }
-  }
+    if (_requestInProgress) return;
 
-  Future<void> _refreshRouteMetrics() async {
-    final controller = _controller;
-    if (controller == null) return;
+    setState(() {
+      _requestInProgress = true;
+      _destination = coordinate;
+      _status = 'Finding a road route…';
+      _instruction = 'Calculating route';
+    });
+
     try {
-      final distance = await controller.distanceRemaining;
-      final duration = await controller.durationRemaining;
+      final uri = Uri.https(
+        'router.project-osrm.org',
+        '/route/v1/driving/'
+            '${origin.longitude},${origin.latitude};'
+            '${coordinate.longitude},${coordinate.latitude}',
+        {
+          'alternatives': 'true',
+          'steps': 'true',
+          'geometries': 'geojson',
+          'overview': 'full',
+        },
+      );
+      final response = await http.get(uri).timeout(const Duration(seconds: 20));
+      if (response.statusCode != 200) {
+        throw Exception('Routing server returned ${response.statusCode}');
+      }
+      final data = jsonDecode(response.body) as Map<String, dynamic>;
+      if (data['code'] != 'Ok' || (data['routes'] as List).isEmpty) {
+        throw Exception('No drivable route found');
+      }
+
+      final route = (data['routes'] as List).first as Map<String, dynamic>;
+      final geometry = route['geometry']['coordinates'] as List;
+      final points = geometry
+          .map((point) => LatLng(
+                (point[1] as num).toDouble(),
+                (point[0] as num).toDouble(),
+              ))
+          .toList();
+      final legs = route['legs'] as List;
+      final steps = (legs.first['steps'] as List);
+      final nextInstruction = steps.isEmpty
+          ? 'Follow the highlighted route'
+          : _describeStep(steps.first as Map<String, dynamic>);
+
+      await map.clearLines();
+      await map.clearCircles();
+      if (points.length >= 2) {
+        await map.addLine(LineOptions(
+          geometry: points,
+          lineColor: '#1687FF',
+          lineWidth: 6,
+          lineOpacity: 0.92,
+        ));
+      }
+      await map.addCircle(CircleOptions(
+        geometry: coordinate,
+        circleRadius: 9,
+        circleColor: '#E53935',
+        circleStrokeColor: '#FFFFFF',
+        circleStrokeWidth: 2,
+      ));
       if (!mounted) return;
       setState(() {
-        _distanceRemaining = distance;
-        _durationRemaining = duration;
+        _routePoints = points;
+        _distance = (route['distance'] as num).toDouble();
+        _duration = (route['duration'] as num).toDouble();
+        _instruction = nextInstruction;
+        _status = 'Route ready';
       });
-    } catch (_) {
-      // Route progress events will supply metrics once navigation starts.
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _status = 'Could not calculate route';
+          _instruction = error.toString().replaceFirst('Exception: ', '');
+          _distance = null;
+          _duration = null;
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _requestInProgress = false);
     }
+  }
+
+  String _describeStep(Map<String, dynamic> step) {
+    final maneuver = step['maneuver'] as Map<String, dynamic>? ?? {};
+    final type = (maneuver['type'] ?? 'continue').toString();
+    final modifier = (maneuver['modifier'] ?? '').toString();
+    final road = (step['name'] ?? '').toString();
+    final action = switch (type) {
+      'turn' => 'Turn',
+      'new name' => 'Continue',
+      'depart' => 'Start',
+      'arrive' => 'Arrive at your destination',
+      'roundabout' || 'rotary' => 'Enter the roundabout',
+      'merge' => 'Merge',
+      'fork' => 'At the fork',
+      'on ramp' => 'Take the ramp',
+      'off ramp' => 'Take the exit',
+      'end of road' => 'At the end of the road, turn',
+      _ => 'Continue',
+    };
+    final direction = modifier.isEmpty ? '' : ' $modifier';
+    final street = road.isEmpty ? '' : ' onto $road';
+    return type == 'arrive' ? action : '$action$direction$street';
   }
 
   Future<void> _recenter() async {
-    await _controller?.reCenterCamera();
-  }
-
-  Future<void> _finishNavigation() async {
-    await _controller?.finishNavigation();
-    if (mounted) {
-      setState(() {
-        _navigationRunning = false;
-        _status = 'GPS navigation ready';
-        _instruction = 'Long-press the map to choose a destination';
-        _distanceRemaining = null;
-        _durationRemaining = null;
-      });
-    }
+    await _showCurrentLocation();
   }
 
   String _formatDistance(double? metres) {
@@ -189,9 +236,7 @@ class _HomeScreenState extends State<HomeScreen> {
   String _formatDuration(double? seconds) {
     if (seconds == null) return '—';
     final minutes = (seconds / 60).ceil();
-    if (minutes >= 60) {
-      return '${minutes ~/ 60} h ${minutes % 60} min';
-    }
+    if (minutes >= 60) return '${minutes ~/ 60} h ${minutes % 60} min';
     return '$minutes min';
   }
 
@@ -200,10 +245,19 @@ class _HomeScreenState extends State<HomeScreen> {
         body: Stack(
           children: [
             Positioned.fill(
-              child: MapBoxNavigationView(
-                options: _options,
-                onCreated: _onNavigationViewCreated,
-                onRouteEvent: _onRouteEvent,
+              child: MapLibreMap(
+                styleString: _mapStyle,
+                initialCameraPosition: const CameraPosition(
+                  target: LatLng(59.3293, 18.0686),
+                  zoom: 11,
+                ),
+                myLocationEnabled: true,
+                myLocationTrackingMode: MyLocationTrackingMode.none,
+                onMapCreated: _onMapCreated,
+                onStyleLoadedCallback: _onStyleLoaded,
+                onMapLongClick: _chooseDestination,
+                compassEnabled: true,
+                attributionEnabled: true,
               ),
             ),
             SafeArea(
@@ -213,9 +267,8 @@ class _HomeScreenState extends State<HomeScreen> {
                   children: [
                     _header(),
                     const Spacer(),
-                    if (_navigationRunning) _guidanceCard(),
-                    if (_gpsWarning != null) _warningCard(_gpsWarning!),
-                    if (_gpsPosition != null) _gpsCard(_gpsPosition!),
+                    if (_distance != null) _routeCard(),
+                    if (_accuracy != null) _gpsCard(),
                     const SizedBox(height: 10),
                     Row(
                       mainAxisAlignment: MainAxisAlignment.end,
@@ -225,15 +278,6 @@ class _HomeScreenState extends State<HomeScreen> {
                           onPressed: _recenter,
                           child: const Icon(Icons.my_location_rounded),
                         ),
-                        if (_navigationRunning) ...[
-                          const SizedBox(width: 10),
-                          FloatingActionButton.small(
-                            heroTag: 'end-navigation',
-                            backgroundColor: Colors.red.shade700,
-                            onPressed: _finishNavigation,
-                            child: const Icon(Icons.close_rounded),
-                          ),
-                        ],
                       ],
                     ),
                   ],
@@ -259,13 +303,16 @@ class _HomeScreenState extends State<HomeScreen> {
             const Text('DriveNav',
                 style: TextStyle(fontWeight: FontWeight.w700, fontSize: 17)),
             const Spacer(),
-            Text(_status,
-                style: const TextStyle(color: Colors.white70, fontSize: 12)),
+            Flexible(
+              child: Text(_status,
+                  textAlign: TextAlign.end,
+                  style: const TextStyle(color: Colors.white70, fontSize: 12)),
+            ),
           ],
         ),
       );
 
-  Widget _guidanceCard() => Container(
+  Widget _routeCard() => Container(
         width: double.infinity,
         margin: const EdgeInsets.only(bottom: 10),
         padding: const EdgeInsets.all(16),
@@ -279,13 +326,13 @@ class _HomeScreenState extends State<HomeScreen> {
           children: [
             Text(_instruction,
                 style:
-                    const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+                    const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
             const SizedBox(height: 12),
             Row(
               children: [
-                _metric('Remaining', _formatDistance(_distanceRemaining)),
+                _metric('Distance', _formatDistance(_distance)),
                 const Spacer(),
-                _metric('ETA', _formatDuration(_durationRemaining)),
+                _metric('Estimated time', _formatDuration(_duration)),
               ],
             ),
           ],
@@ -299,12 +346,11 @@ class _HomeScreenState extends State<HomeScreen> {
               style: const TextStyle(color: Colors.white54, fontSize: 11)),
           const SizedBox(height: 3),
           Text(value,
-              style:
-                  const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+              style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
         ],
       );
 
-  Widget _gpsCard(Position position) => Container(
+  Widget _gpsCard() => Container(
         width: double.infinity,
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
         decoration: BoxDecoration(
@@ -317,27 +363,14 @@ class _HomeScreenState extends State<HomeScreen> {
             const Icon(Icons.gps_fixed, color: Color(0xFF35D6A0), size: 19),
             const SizedBox(width: 9),
             Expanded(
-              child: Text(
-                'GPS accuracy ±${position.accuracy.toStringAsFixed(0)} m',
-                style: const TextStyle(color: Colors.white70, fontSize: 12),
-              ),
+              child: Text('GPS accuracy ±${_accuracy!.toStringAsFixed(0)} m',
+                  style: const TextStyle(color: Colors.white70, fontSize: 12)),
             ),
             Text(
-              '${(position.speed * 3.6).clamp(0, 300).toStringAsFixed(0)} km/h',
+              '${((_position?.speed ?? 0) * 3.6).clamp(0, 300).toStringAsFixed(0)} km/h',
               style: const TextStyle(fontWeight: FontWeight.w700),
             ),
           ],
         ),
-      );
-
-  Widget _warningCard(String message) => Container(
-        width: double.infinity,
-        margin: const EdgeInsets.only(bottom: 10),
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: const Color(0xE63A2020),
-          borderRadius: BorderRadius.circular(14),
-        ),
-        child: Text(message, style: const TextStyle(color: Colors.white)),
       );
 }
