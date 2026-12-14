@@ -1,9 +1,12 @@
 pluginManagement {
     val flutterSdkPath = run {
         val properties = java.util.Properties()
-        file("local.properties").inputStream().use { properties.load(it) }
+        val localProps = file("local.properties")
+        if (localProps.exists()) localProps.inputStream().use { properties.load(it) }
         properties.getProperty("flutter.sdk")
-            ?: error("flutter.sdk not set in android/local.properties")
+            ?: System.getenv("FLUTTER_ROOT")
+            ?: System.getenv("FLUTTER_HOME")
+            ?: error("flutter.sdk not set")
     }
     includeBuild("$flutterSdkPath/packages/flutter_tools/gradle")
     repositories {

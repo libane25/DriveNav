@@ -15,13 +15,14 @@ factory Place.fromJson(Map<String,dynamic>j)=>Place(j['n'],j['d']??'',(j['a']as 
 class RouteOpt{final List<LatLng>points;final List<Map<String,dynamic>>steps;final double dist,dur;RouteOpt(this.points,this.steps,this.dist,this.dur);}
 
 class HomeScreen extends StatefulWidget{const HomeScreen({super.key});@override State<HomeScreen>createState()=>_S();}
-class _S extends State<HomeScreen>{
+class _S extends State<HomeScreen> with WidgetsBindingObserver{
 MapLibreMapController?_map;StreamSubscription<Position>?_gps;Position?_pos;bool _loaded=false,_busy=false,_nav=false,_voice=true,_miles=false;
 String _style='https://tiles.openfreemap.org/styles/liberty',_status='Waiting for GPS…',_instr='';
 Place?_dest;List<RouteOpt>_routes=[];int _sel=0,_stepIdx=0;List<Place>_recents=[],_favs=[];List<Place>_results=[];
-final _search=TextEditingController();Timer?_deb;final _tts=FlutterTts();DateTime _lastReroute=DateTime(2000);String _lastSpoken='';
-@override void initState(){super.initState();_load();_startGps();_tts.setLanguage('en-US');}
-@override void dispose(){_gps?.cancel();_deb?.cancel();_tts.stop();super.dispose();}
+final _search=TextEditingController();Timer?_deb;final _tts=FlutterTts();DateTime _lastReroute=DateTime(2000),_lastCam=DateTime(2000),_lastUi=DateTime(2000);String _lastSpoken='',_offline='';bool _downloading=false;
+@override void initState(){super.initState();WidgetsBinding.instance.addObserver(this);_load();_startGps();_tts.setLanguage('en-US');}
+@override void didChangeAppLifecycleState(AppLifecycleState st){if(st==AppLifecycleState.paused||st==AppLifecycleState.inactive){_gps?.pause();}else if(st==AppLifecycleState.resumed){_gps?.resume();}}
+@override void dispose(){WidgetsBinding.instance.removeObserver(this);_gps?.cancel();_deb?.cancel();_tts.stop();super.dispose();}
 Future<void>_load()async{final p=await SharedPreferences.getInstance();
 _recents=(p.getStringList('recents')??[]).map((e)=>Place.fromJson(jsonDecode(e))).toList();
 _favs=(p.getStringList('favs')??[]).map((e)=>Place.fromJson(jsonDecode(e))).toList();
@@ -35,21 +36,31 @@ if(!await Geolocator.isLocationServiceEnabled()){setState(()=>_status='Turn on l
 var perm=await Geolocator.checkPermission();if(perm==LocationPermission.denied)perm=await Geolocator.requestPermission();
 if(perm==LocationPermission.denied||perm==LocationPermission.deniedForever){setState(()=>_status='Location permission required');return;}
 final last=await Geolocator.getLastKnownPosition();if(last!=null&&mounted)setState(()=>_pos=last);
-_gps=Geolocator.getPositionStream(locationSettings:const LocationSettings(accuracy:LocationAccuracy.bestForNavigation,distanceFilter:5)).listen((p){
-if(!mounted)return;setState((){_pos=p;if(_status.startsWith('Waiting'))_status='GPS ready';});
+_gps=Geolocator.getPositionStream(locationSettings:const LocationSettings(accuracy:LocationAccuracy.high,distanceFilter:8,timeLimit:Duration(seconds:20))).listen((p){
+if(!mounted)return;_pos=p;final now=DateTime.now();if(now.difference(_lastUi).inMilliseconds>900||_status.startsWith('Waiting')){_lastUi=now;setState((){if(_status.startsWith('Waiting'))_status='GPS ready';});}
 if(_nav)_navTick(p);});
 }catch(e){if(mounted)setState(()=>_status='GPS error');}}
 void _navTick(Position p){
 if(_routes.isEmpty)return;final r=_routes[_sel];
-double nearest=1e9;for(final pt in r.points){nearest=min(nearest,Geolocator.distanceBetween(p.latitude,p.longitude,pt.latitude,pt.longitude));}
+double nearest=1e9;final stride=max(1,r.points.length~/300);for(int i=0;i<r.points.length;i+=stride){final pt=r.points[i];nearest=min(nearest,Geolocator.distanceBetween(p.latitude,p.longitude,pt.latitude,pt.longitude));}
 if(nearest>80&&DateTime.now().difference(_lastReroute).inSeconds>20){_lastReroute=DateTime.now();_speak('Rerouting');if(_dest!=null)_route(_dest!,keepNav:true);return;}
 while(_stepIdx<r.steps.length-1){final m=r.steps[_stepIdx]['maneuver']as Map?;final loc=m?['location']as List?;
 if(loc==null)break;final d=Geolocator.distanceBetween(p.latitude,p.longitude,(loc[1]as num).toDouble(),(loc[0]as num).toDouble());
 if(d<40)_stepIdx++;else break;}
 final ins=_stepIdx<r.steps.length?_describe(r.steps[_stepIdx]):'Arrive';
 if(ins!=_instr){setState(()=>_instr=ins);_speak(ins);}
-_map?.animateCamera(CameraUpdate.newCameraPosition(CameraPosition(target:LatLng(p.latitude,p.longitude),zoom:17,bearing:p.heading>=0?p.heading:0,tilt:45)));}
+final now=DateTime.now();if(now.difference(_lastCam).inMilliseconds>1000){_lastCam=now;_map?.animateCamera(CameraUpdate.newCameraPosition(CameraPosition(target:LatLng(p.latitude,p.longitude),zoom:17,bearing:p.heading>=0?p.heading:0,tilt:45)));}}
 void _speak(String t){if(_voice&&t!=_lastSpoken){_lastSpoken=t;_tts.speak(t);}}
+Future<void>_downloadOffline()async{if(_pos==null||_downloading)return;setState((){_downloading=true;_offline='Downloading offline area…';});
+try{final d=0.22;final region=await downloadOfflineRegion(OfflineRegionDefinition(bounds:LatLngBounds(southwest:LatLng(_pos!.latitude-d,_pos!.longitude-d),northeast:LatLng(_pos!.latitude+d,_pos!.longitude+d)),mapStyleUrl:_style,minZoom:10,maxZoom:15),metadata:{'name':'DriveNav area ${DateTime.now().toIso8601String()}'},onEvent:(e){if(e is InProgress){if(mounted)setState(()=>_offline='Offline ${(e.progress).round()}%');}});
+if(mounted)setState(()=>_offline='Offline area saved (#${region.id})');}catch(e){if(mounted)setState(()=>_offline='Offline download failed');}
+finally{if(mounted)setState(()=>_downloading=false);}}
+Future<void>_offlineList()async{try{final regions=await getListOfRegions();if(!mounted)return;
+showModalBottomSheet(context:context,builder:(c)=>SafeArea(child:Column(mainAxisSize:MainAxisSize.min,children:[
+const ListTile(title:Text('Offline maps'),subtitle:Text('Downloaded areas work without internet. Search/routing still need connection.')),
+if(regions.isEmpty)const ListTile(title:Text('No offline areas yet')),
+...regions.map((r)=>ListTile(leading:const Icon(Icons.download_done),title:Text('${r.metadata['name']??'Area'}'),subtitle:Text('Zoom ${r.definition.minZoom.round()}–${r.definition.maxZoom.round()}'),trailing:IconButton(icon:const Icon(Icons.delete),onPressed:()async{await deleteOfflineRegion(r.id);if(c.mounted)Navigator.pop(c);setState(()=>_offline='Offline area deleted');}))),
+ListTile(leading:_downloading?const CircularProgressIndicator():const Icon(Icons.download),title:Text(_downloading?'Downloading…':'Download area around me'),subtitle:Text(_offline.isEmpty?'About 50 × 50 km, zoom 10–15':_offline),onTap:_downloading?null:(){Navigator.pop(c);_downloadOffline();})])));}catch(_){setState(()=>_offline='Offline maps unavailable');}}
 Future<void>_searchPlaces(String q)async{if(q.trim().length<3){setState(()=>_results=[]);return;}
 try{final uri=Uri.https('photon.komoot.io','/api/',{'q':q,'limit':'8',if(_pos!=null)'lat':'${_pos!.latitude}',if(_pos!=null)'lon':'${_pos!.longitude}'});
 final res=await http.get(uri).timeout(const Duration(seconds:12));if(res.statusCode!=200)return;
@@ -121,6 +132,7 @@ suffixIcon:IconButton(icon:const Icon(Icons.settings),onPressed:_settings))));
 void _settings(){showModalBottomSheet(context:context,builder:(c)=>StatefulBuilder(builder:(c,setS)=>SafeArea(child:Column(mainAxisSize:MainAxisSize.min,children:[
 SwitchListTile(title:const Text('Voice guidance'),value:_voice,onChanged:(v){setState(()=>_voice=v);setS((){});_save();}),
 SwitchListTile(title:const Text('Miles'),value:_miles,onChanged:(v){setState(()=>_miles=v);setS((){});_save();}),
+ListTile(leading:const Icon(Icons.download_for_offline),title:const Text('Offline maps'),subtitle:Text(_offline.isEmpty?'Download area around you':_offline),onTap:(){Navigator.pop(c);_offlineList();}),
 const ListTile(title:Text('DriveNav 1.0.0'),subtitle:Text('OpenStreetMap • OpenFreeMap • OSRM • Photon'))]))));}
 Widget _sheet(ColorScheme cs)=>DraggableScrollableSheet(initialChildSize:_dest==null?0.34:0.46,minChildSize:0.16,maxChildSize:0.82,expand:false,
 builder:(c,scroll)=>Material(color:cs.surface,borderRadius:const BorderRadius.vertical(top:Radius.circular(28)),elevation:8,
