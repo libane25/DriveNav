@@ -3,6 +3,7 @@ plugins {
     id("kotlin-android")
     id("dev.flutter.flutter-gradle-plugin")
 }
+val mapboxPublicToken = providers.gradleProperty("MAPBOX_PUBLIC_TOKEN").orNull ?: ""
 android {
     namespace = "com.libane.drivenav"
     compileSdk = 36
@@ -16,10 +17,11 @@ android {
     }
     defaultConfig {
         applicationId = "com.libane.drivenav"
-        minSdk = 23
+        minSdk = 21
         targetSdk = 36
         versionCode = 1
         versionName = "0.1.0"
+        resValue("string", "mapbox_access_token", mapboxPublicToken)
     }
 }
 flutter {
