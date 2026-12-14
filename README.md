@@ -1,33 +1,36 @@
 # DriveNav
 
-Native Android navigation app built with Kotlin, Jetpack Compose and Mapbox.
+Flutter-based Android navigation app with Mapbox maps and a native Mapbox Navigation SDK bridge.
 
-**Status: foundation scaffold.** The first milestone is a reliable live map and device-location puck. Turn-by-turn routing, road matching, voice guidance and rerouting are planned next and must be verified on a real device.
+## Current status
+
+Flutter app foundation and Mapbox map screen are committed. This is not yet a complete navigation app: route building, road-snapped navigation progress, turn instructions, voice guidance, rerouting and car-marker animation remain implementation milestones.
 
 ## Stack
-- Kotlin + Jetpack Compose
-- Mapbox Maps SDK for Android 11.35.3
-- Android location permissions
+- Flutter / Dart
+- Official Mapbox Maps Flutter SDK
+- Community Flutter bridge for Mapbox Navigation SDK v3 (flutter_mapbox)
 
-## Requirements
-- Android Studio, JDK 17, Android SDK 36
-- Mapbox account and public access token
+Mapbox officially supports its native Android/iOS SDKs. Flutter navigation integration is provided by third-party packages, so pin and test plugin/SDK versions carefully. See [Mapbox hybrid-framework support](https://docs.mapbox.com/help/dive-deeper/mobile-apps/) and [flutter_mapbox](https://pub.dev/packages/flutter_mapbox).
 
-## Configure
-Add to untracked `local.properties`:
-```properties
-MAPBOX_ACCESS_TOKEN=pk.your_public_token
-```
-For Mapbox Navigation SDK artifacts, configure the separate secret downloads token with downloads:read scope in user-level Gradle properties or CI secrets. Never commit secret tokens.
+## Run
+Install Flutter 3.44.2+ and Android Studio/JDK 17. Configure Mapbox's secret downloads token outside the repository in your user-level Gradle properties:
+
+    MAPBOX_DOWNLOADS_TOKEN=sk.your_secret_downloads_token
+
+Run the app with a public token:
+
+    flutter pub get
+    flutter run --dart-define=ACCESS_TOKEN=pk.your_public_access_token
+
+Never commit secret tokens. Mapbox use may incur charges and is subject to account terms.
 
 ## Milestones
-1. Project foundation, permissions and live map.
-2. Location puck, heading, camera follow and smooth camera transitions.
-3. Navigation routes, route line and road-snapped navigation location.
-4. Maneuver banner, distance/ETA, voice guidance and rerouting.
-5. Vehicle marker styling, night mode, offline strategy and Android Auto evaluation.
+1. Flutter map foundation and live location puck.
+2. Follow camera, heading and smooth position transitions.
+3. Native navigation bridge, route matching, route line and rerouting.
+4. Maneuver UI, voice guidance, speed and ETA.
+5. Animated vehicle marker, day/night styling, offline maps and Android Auto evaluation.
 
-## Accuracy
-No phone navigation app can guarantee exact GPS positioning. Tunnels, urban canyons, device sensors and satellite reception affect accuracy. DriveNav must surface poor-accuracy states and must not present interpolated or road-snapped positions as raw GPS measurements.
-
-Mapbox usage is subject to its account terms, pricing and attribution requirements. Check current terms before distribution.
+## GPS accuracy
+Actual GPS precision depends on the device, satellite reception, sensor fusion and environment. The UI should show accuracy/uncertainty and never imply that visual interpolation improves the underlying measurement.
