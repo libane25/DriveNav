@@ -20,7 +20,7 @@ class _S extends State<HomeScreen> with WidgetsBindingObserver{
 MapLibreMapController?_map;StreamSubscription<Position>?_gps;Position?_pos;bool _loaded=false,_busy=false,_nav=false,_voice=true,_miles=false;
 String _themeMode='auto',_lang='sv',_followMode='tilted',_status='GPS…',_instr='';int _styleKey=0;double? _dLat,_dLon,_dHead,_tLat,_tLon,_tHead;Timer?_smooth,_styleTimer;Symbol?_car;bool _carReady=false;
 Place?_dest;List<Place>_stops=[];String _mode='car';bool _addingStop=false;List<RouteOpt>_routes=[];int _sel=0,_stepIdx=0;List<Place>_recents=[],_favs=[];List<Place>_results=[];
-final _search=TextEditingController();Timer?_deb;final _tts=FlutterTts();DateTime _lastReroute=DateTime(2000),_lastUi=DateTime(2000);String _lastSpoken='',_offline='';bool _downloading=false,_searching=false,_centered=false;int _searchSeq=0;Circle?_userDot;Fill?_cone;IconData _resultIcon=Icons.place;String _homeTab='explore';bool _gpsReady=false;
+final _search=TextEditingController();Timer?_deb;final _tts=FlutterTts();DateTime _lastReroute=DateTime(2000),_lastUi=DateTime(2000);String _lastSpoken='',_offline='';bool _downloading=false,_searching=false,_centered=false;int _searchSeq=0;final _catCache=<String,(DateTime,double,double,List<Place>)>{};Circle?_userDot;Fill?_cone;IconData _resultIcon=Icons.place;String _homeTab='explore';bool _gpsReady=false;
 bool get _sv=>_lang=='sv';String _t(String sv,String en)=>_sv?sv:en;
 bool get _night=>_themeMode=='night'||(_themeMode=='auto'&&(DateTime.now().hour<7||DateTime.now().hour>=19));
 String get _style=>_night?'https://tiles.openfreemap.org/styles/dark':'https://tiles.openfreemap.org/styles/liberty';
@@ -102,7 +102,7 @@ if(mounted)setState(()=>_searching=true);
 List<Place>found=[];
 final biasLat=_pos?.latitude??59.33,biasLon=_pos?.longitude??18.07;
 Future<List<Place>>photon()async{try{final uri=Uri.https('photon.komoot.io','/api/',{'q':query,'limit':'10','lang':_lang,'lat':'$biasLat','lon':'$biasLon','zoom':'12','location_bias_scale':'0.2'});
-final res=await http.get(uri).timeout(const Duration(seconds:6));
+final res=await http.get(uri).timeout(const Duration(seconds:3));
 if(res.statusCode!=200)return[];
 return ((jsonDecode(res.body)['features']as List?)??[]).map((f){final pr=f['properties']as Map;final co=f['geometry']['coordinates']as List;
 final street=[pr['street'],pr['housenumber']].where((e)=>e!=null&&'$e'.isNotEmpty).join(' ');
@@ -110,7 +110,7 @@ final name=(pr['name']??(street.isNotEmpty?street:null)??pr['city']??'Place').to
 final detail=[if(street.isNotEmpty&&street!=name)street,pr['district'],pr['city'],pr['county'],pr['postcode'],pr['country']].where((e)=>e!=null&&'$e'.isNotEmpty&&'$e'!=name).join(', ');
 return Place(name,detail,(co[1]as num).toDouble(),(co[0]as num).toDouble());}).toList();}catch(_){return[];}}
 Future<List<Place>>nominatim()async{try{final uri=Uri.https('nominatim.openstreetmap.org','/search',{'q':query,'format':'jsonv2','limit':'10','addressdetails':'1','accept-language':_lang,'viewbox':'${biasLon-1},${biasLat+0.6},${biasLon+1},${biasLat-0.6}','bounded':'0'});
-final res=await http.get(uri,headers:{'User-Agent':'DriveNav/1.0.6 (libane25/DriveNav)'}).timeout(const Duration(seconds:8));
+final res=await http.get(uri,headers:{'User-Agent':'DriveNav/1.0.7 (libane25/DriveNav)'}).timeout(const Duration(seconds:3));
 if(res.statusCode!=200)return[];
 return (jsonDecode(res.body)as List).map((f){final disp='${f['display_name']??''}';final addr=f['address']as Map? ??{};
 final street=[addr['road'],addr['house_number']].where((e)=>e!=null&&'$e'.isNotEmpty).join(' ');
@@ -127,8 +127,13 @@ setState((){_results=found;_searching=false;});}
 Future<void>_searchCategory(String key,String label,IconData icon)async{
 if(_pos==null){setState(()=>_status=_t('Väntar på GPS','Waiting for GPS'));return;}
 final seq=++_searchSeq;_search.text=label;_resultIcon=icon;_clearRoute();
-setState((){_searching=true;_results=[];});
 final lat=_pos!.latitude,lon=_pos!.longitude;
+// Cache: repeat tap near same spot is instant.
+final cached=_catCache[key];
+if(cached!=null&&DateTime.now().difference(cached.$1).inMinutes<10&&
+Geolocator.distanceBetween(lat,lon,cached.$2,cached.$3)<500){
+setState((){_results=cached.$4;_searching=false;});return;}
+setState((){_searching=true;_results=[];});
 final sel=switch(key){'fuel'=>'"amenity"="fuel"','food'=>'"amenity"~"^(restaurant|fast_food|cafe)\$"',
 'parking'=>'"amenity"="parking"','charging'=>'"amenity"="charging_station"',
 _=>'"tourism"~"^(hotel|motel|hostel|guest_house)\$"'};
@@ -140,13 +145,33 @@ final phoQs=switch(key){'fuel'=>['OKQ8','Circle K','Preem','St1','Ingo','Shell']
 final phoTag=switch(key){'fuel'=>'amenity:fuel','food'=>'amenity:restaurant','parking'=>'amenity:parking',
 'charging'=>'amenity:charging_station',_=>'tourism:hotel'};
 double dist(Place e)=>Geolocator.distanceBetween(lat,lon,e.lat,e.lon);
+const chains=['mcdonald','kfc','max burgers','max ','burger king','subway','pizza hut','domino','sibylla','espresso house','starbucks'];
+bool isChain(Place e)=>key=='food'&&chains.any((c)=>e.name.toLowerCase().contains(c));
+final found=<Place>[];
+// Progressive display: publish as soon as any source answers, then keep
+// merging late arrivals while the results card is still open.
+void publish(){
+if(seq!=_searchSeq||!mounted||(!_searching&&_results.isEmpty))return;
+final seen=<String>{};
+final list=found.where((e)=>dist(e)<=25000&&(key=='parking'||e.name.trim().isNotEmpty&&e.name!=label))
+.where((e)=>seen.add('${e.lat.toStringAsFixed(4)}|${e.lon.toStringAsFixed(4)}')).toList()
+..sort((a,b)=>(dist(a)*(isChain(a)?0.85:1)).compareTo(dist(b)*(isChain(b)?0.85:1)));
+found..clear()..addAll(list);
+if(list.isNotEmpty)setState(()=>_results=list.take(12).toList());}
+void merge(List<Place>part){if(part.isEmpty)return;found.addAll(part);publish();}
+int near(num r)=>found.where((e)=>dist(e)<=r*1.5).length;
 Future<List<Place>>overpass(int radius)async{
-final q='[out:json][timeout:12];(node[$sel](around:$radius,$lat,$lon);way[$sel](around:$radius,$lat,$lon);relation[$sel](around:$radius,$lat,$lon););out center tags 80;';
+// Both mirrors race in parallel, first non-empty wins, 3s hard cap.
+// Only used in sparse areas now, never on the critical path.
+final q='[out:json][timeout:3];(node[$sel](around:$radius,$lat,$lon);way[$sel](around:$radius,$lat,$lon););out center tags 80;';
+final done=Completer<List<Place>>();var pending=2;
 for(final host in ['https://overpass-api.de/api/interpreter','https://overpass.kumi.systems/api/interpreter']){
-try{final res=await http.post(Uri.parse(host),headers:{'User-Agent':'DriveNav/1.0.6 (libane25/DriveNav)'},body:{'data':q}).timeout(const Duration(seconds:9));
-if(res.statusCode!=200)continue;
+http.post(Uri.parse(host),headers:{'User-Agent':'DriveNav/1.0.7 (libane25/DriveNav)'},body:{'data':q})
+.timeout(const Duration(seconds:3)).then((res){
+if(done.isCompleted)return;
+if(res.statusCode!=200){if(--pending==0)done.complete([]);return;}
 final els=(jsonDecode(res.body)['elements']as List?)??[];
-return els.map((e){final t=(e['tags']as Map?)??{};final c=e['center']as Map?;
+final list=els.map((e){final t=(e['tags']as Map?)??{};final c=e['center']as Map?;
 final la=(e['lat']??c?['lat'])as num?,lo=(e['lon']??c?['lon'])as num?;if(la==null||lo==null)return null;
 if(key=='parking'&&['private','no'].contains('${t['access']??''}'))return null;
 final name='${t['name']??t['brand']??t['operator']??label}';
@@ -154,47 +179,56 @@ final street=[t['addr:street'],t['addr:housenumber']].where((x)=>x!=null&&'$x'.i
 final detail=[if(street.isNotEmpty)street,if(t['addr:city']!=null)'${t['addr:city']}',
 if(street.isEmpty&&t['operator']!=null&&'${t['operator']}'!=name)'${t['operator']}'].join(', ');
 return Place(name,detail.isEmpty?label:detail,la.toDouble(),lo.toDouble());}).whereType<Place>().toList();
-}catch(_){continue;}}
-return[];}
-Future<List<Place>>nominatim(int radius)async{
+if(list.isNotEmpty)done.complete(list);else if(--pending==0)done.complete([]);
+}).catchError((_){if(!done.isCompleted&&--pending==0)done.complete([]);});}
+return done.future.timeout(const Duration(seconds:3),onTimeout:()=>[]);}
+Future<void>nominatim(int radius)async{
 final dLat=radius/111320,dLon=radius/(111320*cos(lat*pi/180));
-Future<List<Place>>one(String query)async{try{
+Future<void>one(String query)async{try{
 final uri=Uri.https('nominatim.openstreetmap.org','/search',{'q':query,'format':'jsonv2','limit':'30',
 'addressdetails':'1','accept-language':_lang,'bounded':'1',
 'viewbox':'${lon-dLon},${lat+dLat},${lon+dLon},${lat-dLat}'});
-final res=await http.get(uri,headers:{'User-Agent':'DriveNav/1.0.6 (libane25/DriveNav)'}).timeout(const Duration(seconds:8));
-if(res.statusCode!=200)return[];
-return (jsonDecode(res.body)as List).map((f){
+final res=await http.get(uri,headers:{'User-Agent':'DriveNav/1.0.7 (libane25/DriveNav)'}).timeout(const Duration(seconds:3));
+if(res.statusCode!=200)return;
+merge((jsonDecode(res.body)as List).map((f){
 final disp='${f['display_name']??''}';
 final name='${f['name']??''}'.isNotEmpty?'${f['name']}':disp.split(',').first;
 return Place(name,disp.split(',').skip(1).take(3).join(',').trim(),
-double.parse('${f['lat']}'),double.parse('${f['lon']}'));}).toList();}catch(_){return[];}}
-final all=await Future.wait(nomQ.map(one));return all.expand((e)=>e).toList();}
-Future<List<Place>>photon(int radius)async{
+double.parse('${f['lat']}'),double.parse('${f['lon']}'));}).toList());}catch(_){}}
+await Future.wait(nomQ.map(one));}
+Future<void>photon(int radius)async{
 final dLat=radius/111320,dLon=radius/(111320*cos(lat*pi/180));
-Future<List<Place>>one(String query)async{try{
+Future<void>one(String query)async{try{
 final uri=Uri.https('photon.komoot.io','/api/',{'q':query,'osm_tag':phoTag,'limit':'20','lang':_lang,
 'lat':'$lat','lon':'$lon','bbox':'${lon-dLon},${lat-dLat},${lon+dLon},${lat+dLat}'});
-final res=await http.get(uri).timeout(const Duration(seconds:7));
-if(res.statusCode!=200)return[];
-return ((jsonDecode(res.body)['features']as List?)??[]).map((f){
+final res=await http.get(uri).timeout(const Duration(seconds:3));
+if(res.statusCode!=200)return;
+merge(((jsonDecode(res.body)['features']as List?)??[]).map((f){
 final pr=f['properties']as Map;final co=f['geometry']['coordinates']as List;
 final detail=[pr['street'],pr['district'],pr['city']].where((x)=>x!=null&&'$x'.isNotEmpty).join(', ');
 return Place('${pr['name']??label}',detail.isEmpty?label:detail,
-(co[1]as num).toDouble(),(co[0]as num).toDouble());}).toList();}catch(_){return[];}}
-final all=await Future.wait(phoQs.map(one));return all.expand((e)=>e).toList();}
-List<Place>found=[];
-for(final radius in key=='hotel'?[5000,20000]:[1500,3000,7000,20000]){
-final parts=await Future.wait([if(radius<=7000)overpass(radius),nominatim(radius),photon(radius)]);
-found=[...found,...parts.expand((e)=>e)].where((e)=>dist(e)<=25000&&(key=='parking'||e.name.trim().isNotEmpty&&e.name!=label)).toList();
-final seen=<String>{};
-found=found.where((e)=>seen.add('${e.lat.toStringAsFixed(4)}|${e.lon.toStringAsFixed(4)}')).toList();
-if(found.where((e)=>dist(e)<=radius*1.5).length>=8||seq!=_searchSeq)break;}
+(co[1]as num).toDouble(),(co[0]as num).toDouble());}).toList());}catch(_){}}
+await Future.wait(phoQs.map(one));}
+// Run sources in parallel; stop waiting as soon as enough near results
+// are on screen or the 3.2s deadline hits. Stragglers still merge in.
+Future<void>phase(int radius,List<Future<void>>jobs)async{
+var pending=jobs.length;
+final tracked=jobs.map((j)=>j.whenComplete(()=>pending--)).toList();
+final deadline=DateTime.now().add(const Duration(milliseconds:3200));
+while(pending>0&&seq==_searchSeq&&DateTime.now().isBefore(deadline)){
+if(near(radius)>=5)return;
+await Future.any([...tracked,Future.delayed(const Duration(milliseconds:120))]);}}
+final r1=key=='hotel'?7000:1500; // 1.5km Nominatim is fast+complete; 3km can take 9s
+await phase(r1,[nominatim(r1),photon(r1)]);
+if(seq==_searchSeq&&near(r1)<5){
+final r2=min(r1*3,20000);
+await phase(r2,[nominatim(r2),overpass(r2).then(merge)]);}
+if(seq==_searchSeq&&found.length<3&&r1<20000){
+await phase(20000,[nominatim(20000)]);}
 if(seq!=_searchSeq||!mounted)return;
-const chains=['mcdonald','kfc','max burgers','max ','burger king','subway','pizza hut','domino','sibylla','espresso house','starbucks'];
-bool isChain(Place e)=>key=='food'&&chains.any((c)=>e.name.toLowerCase().contains(c));
-found.sort((a,b)=>(dist(a)*(isChain(a)?0.85:1)).compareTo(dist(b)*(isChain(b)?0.85:1)));
-setState((){_results=found.take(12).toList();_searching=false;});}
+publish();
+if(_results.isNotEmpty)_catCache[key]=(DateTime.now(),lat,lon,List.of(_results));
+setState(()=>_searching=false);}
 Future<void>_route(Place dest,{bool keepNav=false})async{
 if(_pos==null||_map==null||!_loaded){setState(()=>_status=_t('Väntar på GPS','Waiting for GPS'));return;}
 setState((){_busy=true;_dest=dest;_status=_t('Hittar rutt…','Finding route…');});
@@ -296,7 +330,7 @@ Widget _searchPill(ColorScheme cs)=>Material(elevation:4,borderRadius:BorderRadi
 child:TextField(controller:_search,onChanged:(q){setState((){});if(!_addingStop&&q.trim().length>=2)_clearRoute();_deb?.cancel();_deb=Timer(const Duration(milliseconds:150),()=>_searchPlaces(q));},
 decoration:InputDecoration(hintText:_t('Sök i DriveNav','Search DriveNav'),prefixIcon:const Icon(Icons.search),border:InputBorder.none,
 contentPadding:const EdgeInsets.symmetric(vertical:16),
-suffixIcon:Row(mainAxisSize:MainAxisSize.min,children:[if(_searching)const SizedBox(width:20,height:20,child:CircularProgressIndicator(strokeWidth:2)),if(_search.text.isNotEmpty)IconButton(icon:const Icon(Icons.clear),onPressed:(){_search.clear();setState(()=>_results=[]);_clearRoute();}),IconButton(icon:const Icon(Icons.settings),onPressed:_settings)]))));
+suffixIcon:Row(mainAxisSize:MainAxisSize.min,children:[if(_searching)const SizedBox(width:20,height:20,child:CircularProgressIndicator(strokeWidth:2)),if(_search.text.isNotEmpty)IconButton(icon:const Icon(Icons.clear),onPressed:(){_searchSeq++;_search.clear();setState((){_results=[];_searching=false;});_clearRoute();}),IconButton(icon:const Icon(Icons.settings),onPressed:_settings)]))));
 void _settings(){showModalBottomSheet(context:context,builder:(c)=>StatefulBuilder(builder:(c,setS)=>SafeArea(child:Column(mainAxisSize:MainAxisSize.min,children:[
 Padding(padding:const EdgeInsets.fromLTRB(16,14,16,6),child:Align(alignment:Alignment.centerLeft,child:Text(_t('Kartläge','Map mode'),style:const TextStyle(fontWeight:FontWeight.bold)))),
 Padding(padding:const EdgeInsets.symmetric(horizontal:16),child:SegmentedButton<String>(segments:[
@@ -311,7 +345,7 @@ selected:{_lang},onSelectionChanged:(v){_applyLang(v.first);setS((){});})),
 SwitchListTile(title:Text(_t('Röstvägledning','Voice guidance')),value:_voice,onChanged:(v){setState(()=>_voice=v);setS((){});_save();}),
 SwitchListTile(title:Text(_t('Miles','Miles')),value:_miles,onChanged:(v){setState(()=>_miles=v);setS((){});_save();}),
 ListTile(leading:const Icon(Icons.download_for_offline),title:Text(_t('Offlinekartor','Offline maps')),subtitle:Text(_offline.isEmpty?_t('Ladda ner område runt dig','Download area around you'):_offline),onTap:(){Navigator.pop(c);_offlineList();}),
-const ListTile(title:Text('DriveNav 1.0.6'),subtitle:Text('OpenStreetMap • OpenFreeMap • OSRM • Photon'))]))));}
+const ListTile(title:Text('DriveNav 1.0.7'),subtitle:Text('OpenStreetMap • OpenFreeMap • OSRM • Photon'))]))));}
 Widget _suggestions(ColorScheme cs)=>Material(elevation:8,color:cs.surface,borderRadius:BorderRadius.circular(24),clipBehavior:Clip.antiAlias,
 child:ConstrainedBox(constraints:const BoxConstraints(maxHeight:360),child:_searching&&_results.isEmpty?
 ListTile(leading:const SizedBox(width:22,height:22,child:CircularProgressIndicator(strokeWidth:2)),title:Text(_t('Söker…','Searching…'))):
