@@ -27,4 +27,9 @@ jobs:
       - name: Generate Android Gradle wrapper
         working-directory: android
         run: gradle wrapper --gradle-version 8.12.1
-      - run: flutter build apk --debug
+      - name: Build debug APK
+        if: ${{ secrets.MAPBOX_DOWNLOADS_TOKEN != '' && secrets.MAPBOX_PUBLIC_TOKEN != '' }}
+        env:
+          MAPBOX_DOWNLOADS_TOKEN: ${{ secrets.MAPBOX_DOWNLOADS_TOKEN }}
+          MAPBOX_PUBLIC_TOKEN: ${{ secrets.MAPBOX_PUBLIC_TOKEN }}
+        run: flutter build apk --debug
