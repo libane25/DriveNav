@@ -1,41 +1,59 @@
 # DriveNav
 
-DriveNav is a Flutter-first Android navigation project using Mapbox for maps and the device's fused/GNSS location provider for live positioning.
+DriveNav is a Flutter-first Android navigation app powered by Mapbox Navigation SDK v3.
 
 ## Current implementation
 
-- Flutter application and Android host project.
-- Mapbox Standard map style.
-- Runtime location permission flow.
-- Continuous high-accuracy location updates with a 2 m distance filter.
-- Map camera follows current GPS coordinates and heading.
-- Recenter control and reported GPS accuracy / speed display.
-- GitHub Actions checks for formatting, analysis, tests and a debug APK build.
-
-This is the GPS/map foundation, not a finished turn-by-turn navigation app yet. Road-matched navigation, route selection, route progress, voice instructions, automatic rerouting and the custom animated vehicle marker are next milestones.
+- Flutter Android host project.
+- Embedded Mapbox Navigation map view.
+- Live GPS tracking through the native navigation engine, including its road-aware navigation progress.
+- Long-press the map to choose a destination.
+- Driving with traffic, alternative routes, Swedish turn instructions and metric units.
+- Voice and banner instructions.
+- Day/night navigation map styles.
+- Route progress UI with next instruction, remaining distance and ETA.
+- GPS accuracy and speed monitor.
+- Recenter and end-navigation controls.
 
 ## Requirements
 
-- Flutter 3.44.2 or newer and Dart 3.12 or newer.
-- Android Studio / Android SDK 36.
-- JDK 17.
+- Flutter 3.44.2+ and Dart 3.12+.
+- Android SDK 36 and JDK 17.
 - Mapbox public access token.
+- Mapbox secret downloads token with the Downloads:Read scope.
 
-## Run on Android
+## Mapbox credentials
 
-1. Install Flutter and Android Studio.
-2. Create a public Mapbox access token.
-3. Run:
+Keep both tokens outside the repository. Add them to your user-level Gradle properties file at ~/.gradle/gradle.properties:
 
-       flutter pub get
-       flutter run --dart-define=ACCESS_TOKEN=pk.your_public_token
+    MAPBOX_DOWNLOADS_TOKEN=sk.your_secret_downloads_token
+    MAPBOX_PUBLIC_TOKEN=pk.your_public_access_token
 
-The app deliberately does not include a token in source control. The map displays a setup screen until a token is provided.
+The secret token is used only to download the native SDK from Mapbox Maven. The public token is injected into the Android app resource during the build. Never commit either token.
 
-## Location accuracy
+## Run
 
-DriveNav displays the accuracy radius reported by Android rather than pretending GPS is exact. Buildings, tunnels, weather, device antenna quality and satellite visibility can affect the fix. Smooth camera animation improves visual continuity but does not increase GPS accuracy.
+    flutter pub get
+    flutter run
 
-## Navigation SDK plan
+The first Android build needs the Gradle wrapper. If your checkout does not contain it yet, generate it once:
 
-The official Mapbox Maps Flutter SDK provides the map and live location puck. Turn-by-turn navigation will be integrated through a tested Flutter-to-native Mapbox Navigation SDK bridge. Mapbox's native Navigation SDK downloads require a separate secret token with the Downloads:Read scope; keep it in the developer's user-level Gradle properties or CI secrets, never in this repository.
+    cd android
+    gradle wrapper --gradle-version 8.12.1
+    cd ..
+
+## Build
+
+    flutter build apk --release
+
+## Accuracy notes
+
+The Navigation SDK uses native location and road-aware route progress during navigation. Raw GPS quality is shown separately. Buildings, tunnels, satellite visibility and device hardware can still reduce position accuracy; visual smoothing cannot improve the underlying GPS measurement.
+
+## Next engineering tasks
+
+- Test route building and long-press destination selection on a physical Android phone.
+- Tune vehicle puck, camera follow and animation behaviour while driving.
+- Add a destination search/geocoding UI and recent destinations.
+- Validate rerouting, voice prompts and background navigation.
+- Add offline map and route download flows after the core navigation path is stable.
