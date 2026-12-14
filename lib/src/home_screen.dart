@@ -12,13 +12,13 @@ import 'package:shared_preferences/shared_preferences.dart';
 class Place{final String name,detail;final double lat,lon;const Place(this.name,this.detail,this.lat,this.lon);
 Map<String,dynamic> toJson()=>{'n':name,'d':detail,'a':lat,'o':lon};
 factory Place.fromJson(Map<String,dynamic>j)=>Place(j['n'],j['d']??'',(j['a']as num).toDouble(),(j['o']as num).toDouble());}
-class RouteOpt{final List<LatLng>points;final List<Map<String,dynamic>>steps;final double dist,dur;RouteOpt(this.points,this.steps,this.dist,this.dur);}
+class RouteOpt{final List<LatLng>points;final List<Map<String,dynamic>>steps;final double dist,dur;final String via;RouteOpt(this.points,this.steps,this.dist,this.dur,[this.via='']);}
 
 class HomeScreen extends StatefulWidget{const HomeScreen({super.key});@override State<HomeScreen>createState()=>_S();}
 class _S extends State<HomeScreen> with WidgetsBindingObserver{
 MapLibreMapController?_map;StreamSubscription<Position>?_gps;Position?_pos;bool _loaded=false,_busy=false,_nav=false,_voice=true,_miles=false;
 String _style='https://tiles.openfreemap.org/styles/positron',_status='Waiting for GPS…',_instr='';
-Place?_dest;List<RouteOpt>_routes=[];int _sel=0,_stepIdx=0;List<Place>_recents=[],_favs=[];List<Place>_results=[];
+Place?_dest;List<Place>_stops=[];String _mode='car';bool _addingStop=false;List<RouteOpt>_routes=[];int _sel=0,_stepIdx=0;List<Place>_recents=[],_favs=[];List<Place>_results=[];
 final _search=TextEditingController();Timer?_deb;final _tts=FlutterTts();DateTime _lastReroute=DateTime(2000),_lastCam=DateTime(2000),_lastUi=DateTime(2000);String _lastSpoken='',_offline='';bool _downloading=false,_searching=false,_centered=false;int _searchSeq=0;Circle?_userDot;
 @override void initState(){super.initState();WidgetsBinding.instance.addObserver(this);_load();_startGps();_tts.setLanguage('en-US');}
 @override void didChangeAppLifecycleState(AppLifecycleState st){if(st==AppLifecycleState.paused||st==AppLifecycleState.inactive){_gps?.pause();}else if(st==AppLifecycleState.resumed){_gps?.resume();}}
@@ -84,13 +84,16 @@ setState((){_results=found;_searching=false;});}
 Future<void>_route(Place dest,{bool keepNav=false})async{
 if(_pos==null||_map==null||!_loaded){setState(()=>_status='Waiting for GPS');return;}
 setState((){_busy=true;_dest=dest;_status='Finding route…';});
-try{final uri=Uri.https('router.project-osrm.org','/route/v1/driving/${_pos!.longitude},${_pos!.latitude};${dest.lon},${dest.lat}',
-{'alternatives':'true','steps':'true','geometries':'geojson','overview':'full'});
+try{final host=_mode=='car'?'routed-car':_mode=='foot'?'routed-foot':'routed-bike';
+final coords=['${_pos!.longitude},${_pos!.latitude}',..._stops.map((e)=>'${e.lon},${e.lat}'),'${dest.lon},${dest.lat}'].join(';');
+final uri=Uri.https('routing.openstreetmap.de','/$host/route/v1/driving/$coords',
+{'alternatives':_stops.isEmpty?'true':'false','steps':'true','geometries':'geojson','overview':'full'});
 final res=await http.get(uri).timeout(const Duration(seconds:20));if(res.statusCode!=200)throw Exception('Routing ${res.statusCode}');
 final data=jsonDecode(res.body);if(data['code']!='Ok')throw Exception('No route');
 _routes=(data['routes']as List).map((r){final pts=(r['geometry']['coordinates']as List).map((c)=>LatLng((c[1]as num).toDouble(),(c[0]as num).toDouble())).toList();
-final steps=((r['legs']as List).first['steps']as List).cast<Map<String,dynamic>>();
-return RouteOpt(pts,steps,(r['distance']as num).toDouble(),(r['duration']as num).toDouble());}).toList();
+final legs=r['legs']as List;final steps=legs.expand((l)=>(l['steps']as List)).cast<Map<String,dynamic>>().toList();
+final via=legs.map((l)=>'${l['summary']??''}').where((e)=>e.isNotEmpty).join(', ');
+return RouteOpt(pts,steps,(r['distance']as num).toDouble(),(r['duration']as num).toDouble(),via);}).toList();
 _sel=0;_stepIdx=0;await _draw();
 _recents.removeWhere((e)=>e.name==dest.name&&e.lat==dest.lat);_recents.insert(0,dest);_recents=_recents.take(10).toList();_save();
 if(mounted)setState((){_status='Route ready';_instr=_routes.first.steps.isNotEmpty?_describe(_routes.first.steps.first):'';});
@@ -155,7 +158,7 @@ ListView(shrinkWrap:true,padding:const EdgeInsets.symmetric(vertical:6),children
 for(final p in _results)ListTile(leading:CircleAvatar(backgroundColor:cs.primaryContainer,child:Icon(Icons.place,color:cs.onPrimaryContainer)),
 title:Text(p.name,maxLines:1,overflow:TextOverflow.ellipsis),subtitle:p.detail.isEmpty?null:Text(p.detail,maxLines:1,overflow:TextOverflow.ellipsis),
 trailing:_pos==null?null:Text(_dist(Geolocator.distanceBetween(_pos!.latitude,_pos!.longitude,p.lat,p.lon)),style:TextStyle(color:cs.onSurfaceVariant,fontSize:12)),
-onTap:(){_search.text=p.name;setState(()=>_results=[]);FocusScope.of(context).unfocus();_route(p);})])));
+onTap:(){_search.text=p.name;setState(()=>_results=[]);FocusScope.of(context).unfocus();if(_addingStop&&_dest!=null){_addingStop=false;_stops.add(p);_route(_dest!);}else _route(p);})])));
 Widget _sheet(ColorScheme cs)=>DraggableScrollableSheet(initialChildSize:_dest==null?0.34:0.46,minChildSize:0.16,maxChildSize:0.82,expand:false,
 builder:(c,scroll)=>Material(color:cs.surface,borderRadius:const BorderRadius.vertical(top:Radius.circular(28)),elevation:8,
 child:ListView(controller:scroll,padding:const EdgeInsets.fromLTRB(18,10,18,24),children:[
@@ -174,27 +177,53 @@ if(_recents.isNotEmpty)...[const SizedBox(height:16),Text('Recents',style:Theme.
 ..._recents.map((p)=>ListTile(leading:const Icon(Icons.history),title:Text(p.name),subtitle:Text(p.detail),onTap:()=>_route(p)))],
 const SizedBox(height:14),const Text('Tip: long-press map to drop a pin',style:TextStyle(color:Colors.grey))],
 ])));
-List<Widget>_placeCard(ColorScheme cs){final r=_routes[_sel];return[
-Text(_dest!.name,style:Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight:FontWeight.bold)),
-if(_dest!.detail.isNotEmpty)Text(_dest!.detail,style:TextStyle(color:cs.onSurfaceVariant)),
+List<Widget>_placeCard(ColorScheme cs){final r=_routes[_sel];final fastest=_routes.map((e)=>e.dur).reduce(min);
+return[
+SegmentedButton<String>(segments:const [
+ButtonSegment(value:'car',icon:Icon(Icons.directions_car),label:Text('Drive')),
+ButtonSegment(value:'foot',icon:Icon(Icons.directions_walk),label:Text('Walk')),
+ButtonSegment(value:'bike',icon:Icon(Icons.directions_bike),label:Text('Bike'))],
+selected:{_mode},onSelectionChanged:(v){setState(()=>_mode=v.first);if(_dest!=null)_route(_dest!);}),
 const SizedBox(height:14),
-Wrap(spacing:8,children:[for(int i=0;i<_routes.length;i++)ChoiceChip(label:Text('${_dur(_routes[i].dur)} • ${_dist(_routes[i].dist)}'),
-selected:i==_sel,onSelected:(_){setState(()=>_sel=i);_draw();})]),
-const SizedBox(height:16),
-Row(children:[Expanded(child:FilledButton.icon(icon:const Icon(Icons.navigation),label:Text('Go • ${_eta(r.dur)} arrival'),
+Material(color:cs.surfaceContainerHighest,borderRadius:BorderRadius.circular(20),child:Padding(padding:const EdgeInsets.all(14),child:Column(children:[
+Row(children:[const Icon(Icons.my_location,color:Color(0xFF0A84FF),size:20),const SizedBox(width:12),const Expanded(child:Text('Your location',style:TextStyle(fontWeight:FontWeight.w600)))]),
+for(int i=0;i<_stops.length;i++)Row(children:[const Icon(Icons.more_vert,size:20),const SizedBox(width:12),Expanded(child:Text(_stops[i].name)),
+IconButton(icon:const Icon(Icons.close,size:18),onPressed:(){_stops.removeAt(i);if(_dest!=null)_route(_dest!);})]),
+const Divider(height:20),
+Row(children:[const Icon(Icons.place,color:Colors.red,size:20),const SizedBox(width:12),
+Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+Text(_dest!.name,style:const TextStyle(fontWeight:FontWeight.bold,fontSize:17)),
+if(_dest!.detail.isNotEmpty)Text(_dest!.detail,style:TextStyle(color:cs.onSurfaceVariant,fontSize:13))]))])]))),
+const SizedBox(height:14),
+for(int i=0;i<_routes.length;i++)Padding(padding:const EdgeInsets.only(bottom:8),child:Material(
+color:i==_sel?cs.primaryContainer:cs.surfaceContainerHighest,borderRadius:BorderRadius.circular(18),
+child:ListTile(leading:Icon(i==0?Icons.bolt:Icons.alt_route,color:i==_sel?cs.primary:null),
+title:Text('${_dur(_routes[i].dur)}  •  ${_dist(_routes[i].dist)}',style:const TextStyle(fontWeight:FontWeight.bold)),
+subtitle:Text([if(_routes[i].dur==fastest)'Fastest route' else '${((_routes[i].dur-fastest)/60).ceil()} min slower',
+if(_routes[i].via.isNotEmpty)'via ${_routes[i].via}'].join(' • ')),
+trailing:Text('ETA ${_eta(_routes[i].dur)}'),onTap:(){setState(()=>_sel=i);_draw();}))),
+const SizedBox(height:6),
+Row(children:[Expanded(child:FilledButton.icon(icon:const Icon(Icons.navigation),label:Text('Start • ${_eta(r.dur)}'),
 onPressed:(){setState((){_nav=true;_stepIdx=0;_instr=r.steps.isNotEmpty?_describe(r.steps.first):'';});_speak(_instr);if(_pos!=null)_navTick(_pos!);})),
-const SizedBox(width:10),
-IconButton.filledTonal(icon:Icon(_isFav(_dest!)?Icons.star:Icons.star_border),onPressed:(){setState((){_isFav(_dest!)?_favs.removeWhere((e)=>e.lat==_dest!.lat):_favs.add(_dest!);});_save();}),
-IconButton.filledTonal(icon:const Icon(Icons.share),onPressed:()=>Clipboard.setData(ClipboardData(text:'${_dest!.name} ${_dest!.lat},${_dest!.lon}'))),
-IconButton.filledTonal(icon:const Icon(Icons.close),onPressed:()async{setState((){_dest=null;_routes=[];});await _map?.clearLines();await _map?.clearCircles();_userDot=null;if(_pos!=null)_updateDot(_pos!);})]),
+const SizedBox(width:8),
+IconButton.filledTonal(tooltip:'Add stop',icon:const Icon(Icons.add_location_alt),onPressed:(){setState(()=>_addingStop=true);_search.clear();ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Search for a stop')));}),
+IconButton.filledTonal(tooltip:'Save',icon:Icon(_isFav(_dest!)?Icons.star:Icons.star_border),onPressed:(){setState((){_isFav(_dest!)?_favs.removeWhere((e)=>e.lat==_dest!.lat):_favs.add(_dest!);});_save();}),
+IconButton.filledTonal(tooltip:'Share',icon:const Icon(Icons.share),onPressed:()=>Clipboard.setData(ClipboardData(text:'${_dest!.name} ${_dest!.lat},${_dest!.lon}'))),
+IconButton.filledTonal(tooltip:'Close',icon:const Icon(Icons.close),onPressed:()async{setState((){_dest=null;_routes=[];_stops=[];});await _map?.clearLines();await _map?.clearCircles();_userDot=null;if(_pos!=null)_updateDot(_pos!);})]),
 const SizedBox(height:16),Text('Steps',style:Theme.of(context).textTheme.titleMedium),
 ...r.steps.take(12).map((s)=>ListTile(dense:true,leading:Icon(_icon('${(s['maneuver']as Map?)?['type']??''}')),
 title:Text(_describe(s)),trailing:Text(_dist((s['distance']as num? ??0).toDouble()))))];}
-Widget _navBanner(ColorScheme cs)=>SafeArea(child:Padding(padding:const EdgeInsets.all(14),
-child:Material(color:const Color(0xFF0A84FF),borderRadius:BorderRadius.circular(24),elevation:6,
+Widget _navBanner(ColorScheme cs){final steps=_routes.isEmpty?[]:_routes[_sel].steps;
+return SafeArea(child:Padding(padding:const EdgeInsets.all(14),child:Column(mainAxisSize:MainAxisSize.min,children:[
+Material(color:const Color(0xFF0A84FF),borderRadius:BorderRadius.circular(24),elevation:6,
 child:Padding(padding:const EdgeInsets.all(18),child:Row(children:[
-Icon(_icon(_routes.isNotEmpty&&_stepIdx<_routes[_sel].steps.length?'${(_routes[_sel].steps[_stepIdx]['maneuver']as Map?)?['type']??''}':''),color:Colors.white,size:44),
-const SizedBox(width:14),Expanded(child:Text(_instr,style:const TextStyle(color:Colors.white,fontSize:22,fontWeight:FontWeight.bold)))])))));
+Icon(_icon(_stepIdx<steps.length?'${(steps[_stepIdx]['maneuver']as Map?)?['type']??''}':''),color:Colors.white,size:44),
+const SizedBox(width:14),Expanded(child:Text(_instr,style:const TextStyle(color:Colors.white,fontSize:22,fontWeight:FontWeight.bold)))]))),
+if(_stepIdx+1<steps.length)Align(alignment:Alignment.centerLeft,child:Padding(padding:const EdgeInsets.only(top:8,left:6),
+child:Material(color:cs.surface,borderRadius:BorderRadius.circular(16),elevation:4,
+child:Padding(padding:const EdgeInsets.symmetric(horizontal:14,vertical:8),
+child:Text('Then  ${_describe(steps[_stepIdx+1])}',style:const TextStyle(fontWeight:FontWeight.w600)))))),
+])));}
 Widget _speed(ColorScheme cs)=>Material(color:cs.surface,shape:const CircleBorder(),elevation:4,
 child:SizedBox(width:72,height:72,child:Column(mainAxisAlignment:MainAxisAlignment.center,children:[
 Text('${((_pos?.speed??0)*3.6).clamp(0,300).round()}',style:const TextStyle(fontSize:24,fontWeight:FontWeight.bold)),
