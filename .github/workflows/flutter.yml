@@ -20,13 +20,13 @@ jobs:
           java-version: "21"
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: "8.12.1"
+          gradle-version: "8.13"
       - run: flutter pub get
       - run: dart format lib
       - run: flutter analyze
       - run: flutter test
       - name: Generate Android Gradle wrapper
         working-directory: android
-        run: gradle wrapper --gradle-version 8.12.1
+        run: gradle wrapper --gradle-version 8.13
       - name: Build debug APK
         run: flutter build apk --debug
