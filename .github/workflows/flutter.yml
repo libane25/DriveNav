@@ -8,9 +8,6 @@ on:
 jobs:
   analyze-and-test:
     runs-on: ubuntu-latest
-    env:
-      MAPBOX_DOWNLOADS_TOKEN: ${{ secrets.MAPBOX_DOWNLOADS_TOKEN }}
-      MAPBOX_PUBLIC_TOKEN: ${{ secrets.MAPBOX_PUBLIC_TOKEN }}
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -20,7 +17,7 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "21"
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.12.1"
@@ -29,9 +26,7 @@ jobs:
       - run: flutter analyze
       - run: flutter test
       - name: Generate Android Gradle wrapper
-        if: ${{ env.MAPBOX_DOWNLOADS_TOKEN != '' && env.MAPBOX_PUBLIC_TOKEN != '' }}
         working-directory: android
         run: gradle wrapper --gradle-version 8.12.1
       - name: Build debug APK
-        if: ${{ env.MAPBOX_DOWNLOADS_TOKEN != '' && env.MAPBOX_PUBLIC_TOKEN != '' }}
         run: flutter build apk --debug
