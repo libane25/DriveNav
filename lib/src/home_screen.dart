@@ -20,7 +20,7 @@ class _S extends State<HomeScreen> with WidgetsBindingObserver{
 MapLibreMapController?_map;StreamSubscription<Position>?_gps;Position?_pos;bool _loaded=false,_busy=false,_nav=false,_voice=true,_miles=false;
 String _themeMode='auto',_lang='sv',_followMode='tilted',_status='GPS…',_instr='';int _styleKey=0;double? _dLat,_dLon,_dHead,_tLat,_tLon,_tHead;Timer?_smooth,_styleTimer;Symbol?_car;bool _carReady=false;
 Place?_dest;List<Place>_stops=[];String _mode='car';bool _addingStop=false;List<RouteOpt>_routes=[];int _sel=0,_stepIdx=0;List<Place>_recents=[],_favs=[];List<Place>_results=[];
-final _search=TextEditingController();Timer?_deb;final _tts=FlutterTts();DateTime _lastReroute=DateTime(2000),_lastUi=DateTime(2000);String _lastSpoken='',_offline='';bool _downloading=false,_searching=false,_centered=false;int _searchSeq=0;final _catCache=<String,(DateTime,double,double,List<Place>)>{};Circle?_userDot;Fill?_cone;IconData _resultIcon=Icons.place;String _homeTab='explore';bool _gpsReady=false;
+final _search=TextEditingController();Timer?_deb;final _tts=FlutterTts();DateTime _lastReroute=DateTime(2000),_lastUi=DateTime(2000);String _lastSpoken='',_offline='';bool _downloading=false,_searching=false,_centered=false;int _searchSeq=0;final _catCache=<String,(DateTime,double,double,List<Place>)>{};final _addrCache=<String,(DateTime,List<Place>)>{};Circle?_userDot;Fill?_cone;IconData _resultIcon=Icons.place;String _homeTab='explore';bool _gpsReady=false;
 bool get _sv=>_lang=='sv';String _t(String sv,String en)=>_sv?sv:en;
 bool get _night=>_themeMode=='night'||(_themeMode=='auto'&&(DateTime.now().hour<7||DateTime.now().hour>=19));
 String get _style=>_night?'https://tiles.openfreemap.org/styles/dark':'https://tiles.openfreemap.org/styles/liberty';
@@ -98,31 +98,54 @@ if(regions.isEmpty)const ListTile(title:Text('No offline areas yet')),
 ListTile(leading:_downloading?const CircularProgressIndicator():const Icon(Icons.download),title:Text(_downloading?'Downloading…':'Download area around me'),subtitle:Text(_offline.isEmpty?'About 50 × 50 km, zoom 10–15':_offline),onTap:_downloading?null:(){Navigator.pop(c);_downloadOffline();})])));}catch(_){setState(()=>_offline='Offline maps unavailable');}}
 Future<void>_clearRoute()async{if(_routes.isEmpty&&_dest==null)return;setState((){_dest=null;_routes=[];_stops=[];_status=_t('GPS redo','GPS ready');});await _map?.clearLines();await _map?.clearCircles();await _map?.clearSymbols();_userDot=null;_car=null;_cone=null;if(_pos!=null){_updateDot(_pos!);_recenter();}}
 Future<void>_searchPlaces(String q)async{final seq=++_searchSeq;_resultIcon=Icons.place;final query=q.trim();if(query.length<2){if(mounted)setState((){_results=[];_searching=false;});return;}
-if(mounted)setState(()=>_searching=true);
-List<Place>found=[];
 final biasLat=_pos?.latitude??59.33,biasLon=_pos?.longitude??18.07;
-Future<List<Place>>photon()async{try{final uri=Uri.https('photon.komoot.io','/api/',{'q':query,'limit':'10','lang':_lang,'lat':'$biasLat','lon':'$biasLon','zoom':'12','location_bias_scale':'0.2'});
+final cacheKey='${query.toLowerCase()}|${biasLat.toStringAsFixed(1)}|${biasLon.toStringAsFixed(1)}';
+final cached=_addrCache[cacheKey];
+if(cached!=null&&DateTime.now().difference(cached.$1).inMinutes<10){
+if(mounted)setState((){_results=cached.$2;_searching=false;});return;}
+if(mounted)setState(()=>_searching=true);
+final found=<Place>[];
+// Progressive: Photon (fast) publishes first, Nominatim merges in after.
+// Stale queries are cancelled via seq checks in publish().
+void publish(){
+if(seq!=_searchSeq||!mounted||(!_searching&&_results.isEmpty))return;
+final seen=<String>{};
+final list=found.where((e)=>seen.add('${e.name}|${e.detail}|${e.lat.toStringAsFixed(3)}|${e.lon.toStringAsFixed(3)}')).toList()
+..sort((a,b)=>Geolocator.distanceBetween(biasLat,biasLon,a.lat,a.lon).compareTo(Geolocator.distanceBetween(biasLat,biasLon,b.lat,b.lon)));
+found..clear()..addAll(list);
+if(list.isNotEmpty)setState(()=>_results=list.take(8).toList());}
+void merge(List<Place>part){if(part.isEmpty)return;found.addAll(part);publish();}
+Future<void>photon()async{try{final uri=Uri.https('photon.komoot.io','/api/',{'q':query,'limit':'10','lang':_lang,'lat':'$biasLat','lon':'$biasLon','zoom':'12','location_bias_scale':'0.2'});
 final res=await http.get(uri).timeout(const Duration(seconds:3));
-if(res.statusCode!=200)return[];
-return ((jsonDecode(res.body)['features']as List?)??[]).map((f){final pr=f['properties']as Map;final co=f['geometry']['coordinates']as List;
+if(res.statusCode!=200)return;
+merge(((jsonDecode(res.body)['features']as List?)??[]).map((f){final pr=f['properties']as Map;final co=f['geometry']['coordinates']as List;
 final street=[pr['street'],pr['housenumber']].where((e)=>e!=null&&'$e'.isNotEmpty).join(' ');
 final name=(pr['name']??(street.isNotEmpty?street:null)??pr['city']??'Place').toString();
 final detail=[if(street.isNotEmpty&&street!=name)street,pr['district'],pr['city'],pr['county'],pr['postcode'],pr['country']].where((e)=>e!=null&&'$e'.isNotEmpty&&'$e'!=name).join(', ');
-return Place(name,detail,(co[1]as num).toDouble(),(co[0]as num).toDouble());}).toList();}catch(_){return[];}}
-Future<List<Place>>nominatim()async{try{final uri=Uri.https('nominatim.openstreetmap.org','/search',{'q':query,'format':'jsonv2','limit':'10','addressdetails':'1','accept-language':_lang,'viewbox':'${biasLon-1},${biasLat+0.6},${biasLon+1},${biasLat-0.6}','bounded':'0'});
-final res=await http.get(uri,headers:{'User-Agent':'DriveNav/1.0.7 (libane25/DriveNav)'}).timeout(const Duration(seconds:3));
-if(res.statusCode!=200)return[];
-return (jsonDecode(res.body)as List).map((f){final disp='${f['display_name']??''}';final addr=f['address']as Map? ??{};
+return Place(name,detail,(co[1]as num).toDouble(),(co[0]as num).toDouble());}).toList());}catch(_){}}
+Future<void>nominatim()async{try{final uri=Uri.https('nominatim.openstreetmap.org','/search',{'q':query,'format':'jsonv2','limit':'10','addressdetails':'1','accept-language':_lang,'viewbox':'${biasLon-1},${biasLat+0.6},${biasLon+1},${biasLat-0.6}','bounded':'0'});
+final res=await http.get(uri,headers:{'User-Agent':'DriveNav/1.0.8 (libane25/DriveNav)'}).timeout(const Duration(seconds:3));
+if(res.statusCode!=200)return;
+merge((jsonDecode(res.body)as List).map((f){final disp='${f['display_name']??''}';final addr=f['address']as Map? ??{};
 final street=[addr['road'],addr['house_number']].where((e)=>e!=null&&'$e'.isNotEmpty).join(' ');
 final name='${f['name']??''}'.isNotEmpty?'${f['name']}':(street.isNotEmpty?street:disp.split(',').first);
 final detail=disp.split(',').skip(1).take(4).join(',').trim();
-return Place(name,detail,double.parse('${f['lat']}'),double.parse('${f['lon']}'));}).toList();}catch(_){return[];}}
-final both=await Future.wait([photon(),nominatim()]);
-found=[...both[0],...both[1]];
-found.sort((a,b)=>Geolocator.distanceBetween(biasLat,biasLon,a.lat,a.lon).compareTo(Geolocator.distanceBetween(biasLat,biasLon,b.lat,b.lon)));
+return Place(name,detail,double.parse('${f['lat']}'),double.parse('${f['lon']}'));}).toList());}catch(_){}}
+final jobs=[photon(),nominatim()];var pending=2;
+final tracked=jobs.map((j)=>j.whenComplete(()=>pending--)).toList();
+// Early finish: once Photon gave a full list, only wait 800ms more for
+// Nominatim instead of blocking on it; late results still merge in.
+final deadline=DateTime.now().add(const Duration(milliseconds:3200));
+while(pending>0&&seq==_searchSeq&&DateTime.now().isBefore(deadline)){
+if(found.length>=5&&pending==1){
+await Future.any([tracked.last,Future.delayed(const Duration(milliseconds:800))]);break;}
+await Future.any([...tracked,Future.delayed(const Duration(milliseconds:100))]);}
 if(seq!=_searchSeq||!mounted)return;
-final seen=<String>{};found=found.where((e)=>seen.add('${e.name}|${e.detail}|${e.lat.toStringAsFixed(3)}|${e.lon.toStringAsFixed(3)}')).take(8).toList();
-setState((){_results=found;_searching=false;});}
+publish();
+if(_results.isNotEmpty){
+if(_addrCache.length>=50)_addrCache.remove(_addrCache.keys.first);
+_addrCache[cacheKey]=(DateTime.now(),List.of(_results));}
+setState(()=>_searching=false);}
 
 Future<void>_searchCategory(String key,String label,IconData icon)async{
 if(_pos==null){setState(()=>_status=_t('Väntar på GPS','Waiting for GPS'));return;}
@@ -166,7 +189,7 @@ Future<List<Place>>overpass(int radius)async{
 final q='[out:json][timeout:3];(node[$sel](around:$radius,$lat,$lon);way[$sel](around:$radius,$lat,$lon););out center tags 80;';
 final done=Completer<List<Place>>();var pending=2;
 for(final host in ['https://overpass-api.de/api/interpreter','https://overpass.kumi.systems/api/interpreter']){
-http.post(Uri.parse(host),headers:{'User-Agent':'DriveNav/1.0.7 (libane25/DriveNav)'},body:{'data':q})
+http.post(Uri.parse(host),headers:{'User-Agent':'DriveNav/1.0.8 (libane25/DriveNav)'},body:{'data':q})
 .timeout(const Duration(seconds:3)).then((res){
 if(done.isCompleted)return;
 if(res.statusCode!=200){if(--pending==0)done.complete([]);return;}
@@ -188,7 +211,7 @@ Future<void>one(String query)async{try{
 final uri=Uri.https('nominatim.openstreetmap.org','/search',{'q':query,'format':'jsonv2','limit':'30',
 'addressdetails':'1','accept-language':_lang,'bounded':'1',
 'viewbox':'${lon-dLon},${lat+dLat},${lon+dLon},${lat-dLat}'});
-final res=await http.get(uri,headers:{'User-Agent':'DriveNav/1.0.7 (libane25/DriveNav)'}).timeout(const Duration(seconds:3));
+final res=await http.get(uri,headers:{'User-Agent':'DriveNav/1.0.8 (libane25/DriveNav)'}).timeout(const Duration(seconds:3));
 if(res.statusCode!=200)return;
 merge((jsonDecode(res.body)as List).map((f){
 final disp='${f['display_name']??''}';
@@ -327,7 +350,7 @@ ListTile(leading:const Icon(Icons.dark_mode),title:Text(_t('Natt','Night')),trai
 ListTile(leading:const Icon(Icons.brightness_auto),title:Text(_t('Automatiskt','Auto')),subtitle:Text(_t('Dag 07–19, annars natt','Day 07–19, night otherwise')),trailing:_themeMode=='auto'?const Icon(Icons.check):null,onTap:(){Navigator.pop(c);_applyTheme('auto');}),
 Padding(padding:const EdgeInsets.all(16),child:Text(_t('3D-byggnader visas vid navigering. Satellit/trafik: ingen gratis källa ännu','3D buildings show while navigating. Satellite/traffic: no free source yet'),style:const TextStyle(color:Colors.grey)))])));}
 Widget _searchPill(ColorScheme cs)=>Material(elevation:4,borderRadius:BorderRadius.circular(28),color:cs.surface,
-child:TextField(controller:_search,onChanged:(q){setState((){});if(!_addingStop&&q.trim().length>=2)_clearRoute();_deb?.cancel();_deb=Timer(const Duration(milliseconds:150),()=>_searchPlaces(q));},
+child:TextField(controller:_search,onChanged:(q){_searchSeq++;setState((){});if(!_addingStop&&q.trim().length>=2)_clearRoute();_deb?.cancel();_deb=Timer(const Duration(milliseconds:80),()=>_searchPlaces(q));},
 decoration:InputDecoration(hintText:_t('Sök i DriveNav','Search DriveNav'),prefixIcon:const Icon(Icons.search),border:InputBorder.none,
 contentPadding:const EdgeInsets.symmetric(vertical:16),
 suffixIcon:Row(mainAxisSize:MainAxisSize.min,children:[if(_searching)const SizedBox(width:20,height:20,child:CircularProgressIndicator(strokeWidth:2)),if(_search.text.isNotEmpty)IconButton(icon:const Icon(Icons.clear),onPressed:(){_searchSeq++;_search.clear();setState((){_results=[];_searching=false;});_clearRoute();}),IconButton(icon:const Icon(Icons.settings),onPressed:_settings)]))));
@@ -345,7 +368,7 @@ selected:{_lang},onSelectionChanged:(v){_applyLang(v.first);setS((){});})),
 SwitchListTile(title:Text(_t('Röstvägledning','Voice guidance')),value:_voice,onChanged:(v){setState(()=>_voice=v);setS((){});_save();}),
 SwitchListTile(title:Text(_t('Miles','Miles')),value:_miles,onChanged:(v){setState(()=>_miles=v);setS((){});_save();}),
 ListTile(leading:const Icon(Icons.download_for_offline),title:Text(_t('Offlinekartor','Offline maps')),subtitle:Text(_offline.isEmpty?_t('Ladda ner område runt dig','Download area around you'):_offline),onTap:(){Navigator.pop(c);_offlineList();}),
-const ListTile(title:Text('DriveNav 1.0.7'),subtitle:Text('OpenStreetMap • OpenFreeMap • OSRM • Photon'))]))));}
+const ListTile(title:Text('DriveNav 1.0.8'),subtitle:Text('OpenStreetMap • OpenFreeMap • OSRM • Photon'))]))));}
 Widget _suggestions(ColorScheme cs)=>Material(elevation:8,color:cs.surface,borderRadius:BorderRadius.circular(24),clipBehavior:Clip.antiAlias,
 child:ConstrainedBox(constraints:const BoxConstraints(maxHeight:360),child:_searching&&_results.isEmpty?
 ListTile(leading:const SizedBox(width:22,height:22,child:CircularProgressIndicator(strokeWidth:2)),title:Text(_t('Söker…','Searching…'))):
