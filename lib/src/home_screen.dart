@@ -18,9 +18,9 @@ class RouteOpt{final List<LatLng>points;final List<Map<String,dynamic>>steps;fin
 class HomeScreen extends StatefulWidget{const HomeScreen({super.key});@override State<HomeScreen>createState()=>_S();}
 class _S extends State<HomeScreen> with WidgetsBindingObserver{
 MapLibreMapController?_map;StreamSubscription<Position>?_gps;Position?_pos;bool _loaded=false,_busy=false,_nav=false,_voice=true,_miles=false;
-String _themeMode='auto',_lang='sv',_followMode='tilted',_status='Waiting for GPS…',_instr='';int _styleKey=0;double? _dLat,_dLon,_dHead,_tLat,_tLon,_tHead;Timer?_smooth,_styleTimer;Symbol?_car;bool _carReady=false;
+String _themeMode='auto',_lang='sv',_followMode='tilted',_status='GPS…',_instr='';int _styleKey=0;double? _dLat,_dLon,_dHead,_tLat,_tLon,_tHead;Timer?_smooth,_styleTimer;Symbol?_car;bool _carReady=false;
 Place?_dest;List<Place>_stops=[];String _mode='car';bool _addingStop=false;List<RouteOpt>_routes=[];int _sel=0,_stepIdx=0;List<Place>_recents=[],_favs=[];List<Place>_results=[];
-final _search=TextEditingController();Timer?_deb;final _tts=FlutterTts();DateTime _lastReroute=DateTime(2000),_lastUi=DateTime(2000);String _lastSpoken='',_offline='';bool _downloading=false,_searching=false,_centered=false;int _searchSeq=0;Circle?_userDot;
+final _search=TextEditingController();Timer?_deb;final _tts=FlutterTts();DateTime _lastReroute=DateTime(2000),_lastUi=DateTime(2000);String _lastSpoken='',_offline='';bool _downloading=false,_searching=false,_centered=false;int _searchSeq=0;Circle?_userDot;Fill?_cone;IconData _resultIcon=Icons.place;String _homeTab='explore';bool _gpsReady=false;
 bool get _sv=>_lang=='sv';String _t(String sv,String en)=>_sv?sv:en;
 bool get _night=>_themeMode=='night'||(_themeMode=='auto'&&(DateTime.now().hour<7||DateTime.now().hour>=19));
 String get _style=>_night?'https://tiles.openfreemap.org/styles/dark':'https://tiles.openfreemap.org/styles/liberty';
@@ -37,15 +37,20 @@ await p.setStringList('recents',_recents.map((e)=>jsonEncode(e.toJson())).toList
 await p.setStringList('favs',_favs.map((e)=>jsonEncode(e.toJson())).toList());
 await p.setBool('voice',_voice);await p.setBool('miles',_miles);await p.setString('themeMode',_themeMode);await p.setString('lang',_lang);}
 Future<void>_startGps()async{try{
-if(!await Geolocator.isLocationServiceEnabled()){setState(()=>_status='Turn on location');return;}
+if(!await Geolocator.isLocationServiceEnabled()){setState(()=>_status=_t('Slå på plats','Turn on location'));return;}
 var perm=await Geolocator.checkPermission();if(perm==LocationPermission.denied)perm=await Geolocator.requestPermission();
-if(perm==LocationPermission.denied||perm==LocationPermission.deniedForever){setState(()=>_status='Location permission required');return;}
+if(perm==LocationPermission.denied||perm==LocationPermission.deniedForever){setState(()=>_status=_t('Platsbehörighet krävs','Location permission required'));return;}
 final last=await Geolocator.getLastKnownPosition();if(last!=null&&mounted)setState(()=>_pos=last);
 _gps=Geolocator.getPositionStream(locationSettings:const LocationSettings(accuracy:LocationAccuracy.bestForNavigation,distanceFilter:0)).listen((p){
-if(!mounted)return;_pos=p;_setTarget(p);if(!_nav)_updateDot(p);if(!_centered&&_loaded){_centered=true;_recenter();}final now=DateTime.now();if(now.difference(_lastUi).inMilliseconds>900||_status.startsWith('Waiting')){_lastUi=now;setState((){if(_status.startsWith('Waiting'))_status='GPS ready';});}
+if(!mounted)return;_pos=p;_setTarget(p);if(!_nav)_updateDot(p);if(!_centered&&_loaded){_centered=true;_recenter();}final now=DateTime.now();if(now.difference(_lastUi).inMilliseconds>900||!_gpsReady){_lastUi=now;setState((){_gpsReady=true;_status=_t('GPS redo','GPS ready');});}
 if(_nav)_navTick(p);});
-}catch(e){if(mounted)setState(()=>_status='GPS error');}}
-Future<void>_updateDot(Position p)async{final map=_map;if(map==null||!_loaded)return;final opt=CircleOptions(geometry:LatLng(p.latitude,p.longitude),circleRadius:9,circleColor:'#0A84FF',circleStrokeColor:'#FFFFFF',circleStrokeWidth:3);
+}catch(e){if(mounted)setState(()=>_status=_t('GPS-fel','GPS error'));}}
+Future<void>_updateDot(Position p)async{final map=_map;if(map==null||!_loaded)return;
+try{if(p.heading>=0){final h=p.heading*pi/180,cl=cos(p.latitude*pi/180),len=0.0006;
+LatLng pt(double a)=>LatLng(p.latitude+cos(a)*len,p.longitude+sin(a)*len/cl);
+final fo=FillOptions(geometry:[[LatLng(p.latitude,p.longitude),pt(h-0.45),pt(h+0.45)]],fillColor:'#0A84FF',fillOpacity:0.28);
+if(_cone==null)_cone=await map.addFill(fo);else await map.updateFill(_cone!,fo);}}catch(_){_cone=null;}
+final opt=CircleOptions(geometry:LatLng(p.latitude,p.longitude),circleRadius:9,circleColor:'#0A84FF',circleStrokeColor:'#FFFFFF',circleStrokeWidth:3);
 try{if(_userDot==null)_userDot=await map.addCircle(opt);else await map.updateCircle(_userDot!,opt);}catch(_){_userDot=null;}}
 void _setTarget(Position p){double la=p.latitude,lo=p.longitude;double? hd=p.heading>=0?p.heading:null;
 if(_nav&&_routes.isNotEmpty){final pts=_routes[_sel].points;double best=1e18;LatLng? bp;double? bh;
@@ -91,8 +96,8 @@ const ListTile(title:Text('Offline maps'),subtitle:Text('Downloaded areas work w
 if(regions.isEmpty)const ListTile(title:Text('No offline areas yet')),
 ...regions.map((r)=>ListTile(leading:const Icon(Icons.download_done),title:Text('${r.metadata['name']??'Area'}'),subtitle:Text('Zoom ${r.definition.minZoom.round()}–${r.definition.maxZoom.round()}'),trailing:IconButton(icon:const Icon(Icons.delete),onPressed:()async{await deleteOfflineRegion(r.id);if(c.mounted)Navigator.pop(c);setState(()=>_offline='Offline area deleted');}))),
 ListTile(leading:_downloading?const CircularProgressIndicator():const Icon(Icons.download),title:Text(_downloading?'Downloading…':'Download area around me'),subtitle:Text(_offline.isEmpty?'About 50 × 50 km, zoom 10–15':_offline),onTap:_downloading?null:(){Navigator.pop(c);_downloadOffline();})])));}catch(_){setState(()=>_offline='Offline maps unavailable');}}
-Future<void>_clearRoute()async{if(_routes.isEmpty&&_dest==null)return;setState((){_dest=null;_routes=[];_stops=[];_status='GPS ready';});await _map?.clearLines();await _map?.clearCircles();await _map?.clearSymbols();_userDot=null;_car=null;if(_pos!=null){_updateDot(_pos!);_recenter();}}
-Future<void>_searchPlaces(String q)async{final seq=++_searchSeq;final query=q.trim();if(query.length<2){if(mounted)setState((){_results=[];_searching=false;});return;}
+Future<void>_clearRoute()async{if(_routes.isEmpty&&_dest==null)return;setState((){_dest=null;_routes=[];_stops=[];_status=_t('GPS redo','GPS ready');});await _map?.clearLines();await _map?.clearCircles();await _map?.clearSymbols();_userDot=null;_car=null;_cone=null;if(_pos!=null){_updateDot(_pos!);_recenter();}}
+Future<void>_searchPlaces(String q)async{final seq=++_searchSeq;_resultIcon=Icons.place;final query=q.trim();if(query.length<2){if(mounted)setState((){_results=[];_searching=false;});return;}
 if(mounted)setState(()=>_searching=true);
 List<Place>found=[];
 final biasLat=_pos?.latitude??59.33,biasLon=_pos?.longitude??18.07;
@@ -105,7 +110,7 @@ final name=(pr['name']??(street.isNotEmpty?street:null)??pr['city']??'Place').to
 final detail=[if(street.isNotEmpty&&street!=name)street,pr['district'],pr['city'],pr['county'],pr['postcode'],pr['country']].where((e)=>e!=null&&'$e'.isNotEmpty&&'$e'!=name).join(', ');
 return Place(name,detail,(co[1]as num).toDouble(),(co[0]as num).toDouble());}).toList();}catch(_){return[];}}
 Future<List<Place>>nominatim()async{try{final uri=Uri.https('nominatim.openstreetmap.org','/search',{'q':query,'format':'jsonv2','limit':'10','addressdetails':'1','accept-language':_lang,'viewbox':'${biasLon-1},${biasLat+0.6},${biasLon+1},${biasLat-0.6}','bounded':'0'});
-final res=await http.get(uri,headers:{'User-Agent':'DriveNav/1.0.4 (libane25/DriveNav)'}).timeout(const Duration(seconds:8));
+final res=await http.get(uri,headers:{'User-Agent':'DriveNav/1.0.5 (libane25/DriveNav)'}).timeout(const Duration(seconds:8));
 if(res.statusCode!=200)return[];
 return (jsonDecode(res.body)as List).map((f){final disp='${f['display_name']??''}';final addr=f['address']as Map? ??{};
 final street=[addr['road'],addr['house_number']].where((e)=>e!=null&&'$e'.isNotEmpty).join(' ');
@@ -118,9 +123,76 @@ found.sort((a,b)=>Geolocator.distanceBetween(biasLat,biasLon,a.lat,a.lon).compar
 if(seq!=_searchSeq||!mounted)return;
 final seen=<String>{};found=found.where((e)=>seen.add('${e.name}|${e.detail}|${e.lat.toStringAsFixed(3)}|${e.lon.toStringAsFixed(3)}')).take(8).toList();
 setState((){_results=found;_searching=false;});}
+
+Future<void>_searchCategory(String key,String label,IconData icon)async{
+if(_pos==null){setState(()=>_status=_t('Väntar på GPS','Waiting for GPS'));return;}
+final seq=++_searchSeq;_search.text=label;_resultIcon=icon;_clearRoute();
+setState((){_searching=true;_results=[];});
+final lat=_pos!.latitude,lon=_pos!.longitude;
+final sel=switch(key){'fuel'=>'"amenity"="fuel"','food'=>'"amenity"~"^(restaurant|fast_food|cafe)\$"',
+'parking'=>'"amenity"="parking"','charging'=>'"amenity"="charging_station"',
+_=>'"tourism"~"^(hotel|motel|hostel|guest_house)\$"'};
+final nomQ=switch(key){'fuel'=>['fuel'],'food'=>['restaurant',"McDonald's",'KFC','MAX Burgers','Burger King'],
+'parking'=>['parking'],'charging'=>['charging station'],_=>['hotel']};
+final phoTag=switch(key){'fuel'=>'amenity:fuel','food'=>'amenity:restaurant','parking'=>'amenity:parking',
+'charging'=>'amenity:charging_station',_=>'tourism:hotel'};
+final phoQ=switch(key){'fuel'=>'fuel','food'=>'restaurant','parking'=>'parking','charging'=>'charging station',_=>'hotel'};
+double dist(Place e)=>Geolocator.distanceBetween(lat,lon,e.lat,e.lon);
+Future<List<Place>>overpass(int radius)async{
+final q='[out:json][timeout:12];(node[$sel](around:$radius,$lat,$lon);way[$sel](around:$radius,$lat,$lon);relation[$sel](around:$radius,$lat,$lon););out center tags 80;';
+for(final host in ['https://overpass-api.de/api/interpreter','https://overpass.kumi.systems/api/interpreter']){
+try{final res=await http.post(Uri.parse(host),headers:{'User-Agent':'DriveNav/1.0.5 (libane25/DriveNav)'},body:{'data':q}).timeout(const Duration(seconds:11));
+if(res.statusCode!=200)continue;
+final els=(jsonDecode(res.body)['elements']as List?)??[];
+return els.map((e){final t=(e['tags']as Map?)??{};final c=e['center']as Map?;
+final la=(e['lat']??c?['lat'])as num?,lo=(e['lon']??c?['lon'])as num?;if(la==null||lo==null)return null;
+if(key=='parking'&&['private','no'].contains('${t['access']??''}'))return null;
+final name='${t['name']??t['brand']??t['operator']??label}';
+final street=[t['addr:street'],t['addr:housenumber']].where((x)=>x!=null&&'$x'.isNotEmpty).join(' ');
+final detail=[if(street.isNotEmpty)street,if(t['addr:city']!=null)'${t['addr:city']}',
+if(street.isEmpty&&t['operator']!=null&&'${t['operator']}'!=name)'${t['operator']}'].join(', ');
+return Place(name,detail.isEmpty?label:detail,la.toDouble(),lo.toDouble());}).whereType<Place>().toList();
+}catch(_){continue;}}
+return[];}
+Future<List<Place>>nominatim(int radius)async{
+final dLat=radius/111320,dLon=radius/(111320*cos(lat*pi/180));
+Future<List<Place>>one(String query)async{try{
+final uri=Uri.https('nominatim.openstreetmap.org','/search',{'q':query,'format':'jsonv2','limit':'20',
+'addressdetails':'1','accept-language':_lang,'bounded':'1',
+'viewbox':'${lon-dLon},${lat+dLat},${lon+dLon},${lat-dLat}'});
+final res=await http.get(uri,headers:{'User-Agent':'DriveNav/1.0.5 (libane25/DriveNav)'}).timeout(const Duration(seconds:8));
+if(res.statusCode!=200)return[];
+return (jsonDecode(res.body)as List).map((f){
+final disp='${f['display_name']??''}';
+final name='${f['name']??''}'.isNotEmpty?'${f['name']}':disp.split(',').first;
+return Place(name,disp.split(',').skip(1).take(3).join(',').trim(),
+double.parse('${f['lat']}'),double.parse('${f['lon']}'));}).toList();}catch(_){return[];}}
+final all=await Future.wait(nomQ.map(one));return all.expand((e)=>e).toList();}
+Future<List<Place>>photon()async{try{
+final uri=Uri.https('photon.komoot.io','/api/',{'q':phoQ,'osm_tag':phoTag,'limit':'30','lang':_lang,
+'lat':'$lat','lon':'$lon','zoom':'12','location_bias_scale':'0.2'});
+final res=await http.get(uri).timeout(const Duration(seconds:7));
+if(res.statusCode!=200)return[];
+return ((jsonDecode(res.body)['features']as List?)??[]).map((f){
+final pr=f['properties']as Map;final co=f['geometry']['coordinates']as List;
+final detail=[pr['street'],pr['district'],pr['city']].where((x)=>x!=null&&'$x'.isNotEmpty).join(', ');
+return Place('${pr['name']??label}',detail.isEmpty?label:detail,
+(co[1]as num).toDouble(),(co[0]as num).toDouble());}).toList();}catch(_){return[];}}
+List<Place>found=[];
+for(final radius in [key=='hotel'?20000:7000,20000]){
+final parts=await Future.wait([overpass(radius),nominatim(radius),if(radius<20000)photon()]);
+found=[...found,...parts.expand((e)=>e)].where((e)=>dist(e)<=25000).toList();
+final seen=<String>{};
+found=found.where((e)=>seen.add('${e.name.toLowerCase()}|${e.lat.toStringAsFixed(3)}|${e.lon.toStringAsFixed(3)}')).toList();
+if(found.length>=5||seq!=_searchSeq)break;}
+if(seq!=_searchSeq||!mounted)return;
+const chains=['mcdonald','kfc','max burgers','max ','burger king','subway','pizza hut','domino','sibylla','espresso house','starbucks'];
+bool isChain(Place e)=>key=='food'&&chains.any((c)=>e.name.toLowerCase().contains(c));
+found.sort((a,b)=>(dist(a)*(isChain(a)?0.55:1)).compareTo(dist(b)*(isChain(b)?0.55:1)));
+setState((){_results=found.take(12).toList();_searching=false;});}
 Future<void>_route(Place dest,{bool keepNav=false})async{
-if(_pos==null||_map==null||!_loaded){setState(()=>_status='Waiting for GPS');return;}
-setState((){_busy=true;_dest=dest;_status='Finding route…';});
+if(_pos==null||_map==null||!_loaded){setState(()=>_status=_t('Väntar på GPS','Waiting for GPS'));return;}
+setState((){_busy=true;_dest=dest;_status=_t('Hittar rutt…','Finding route…');});
 try{final host=_mode=='car'?'routed-car':_mode=='foot'?'routed-foot':'routed-bike';
 final coords=['${_pos!.longitude},${_pos!.latitude}',..._stops.map((e)=>'${e.lon},${e.lat}'),'${dest.lon},${dest.lat}'].join(';');
 final uri=Uri.https('routing.openstreetmap.de','/$host/route/v1/driving/$coords',
@@ -133,11 +205,11 @@ final via=legs.map((l)=>'${l['summary']??''}').where((e)=>e.isNotEmpty).join(', 
 return RouteOpt(pts,steps,(r['distance']as num).toDouble(),(r['duration']as num).toDouble(),via);}).toList();
 _sel=0;_stepIdx=0;await _draw();
 _recents.removeWhere((e)=>e.name==dest.name&&e.lat==dest.lat);_recents.insert(0,dest);_recents=_recents.take(10).toList();_save();
-if(mounted)setState((){_status='Route ready';_instr=_routes.first.steps.isNotEmpty?_describe(_routes.first.steps.first):'';});
+if(mounted)setState((){_status=_t('Rutt redo','Route ready');_instr=_routes.first.steps.isNotEmpty?_describe(_routes.first.steps.first):'';});
 if(keepNav)_speak(_instr);
-}catch(e){if(mounted)setState(()=>_status='Could not calculate route');}
+}catch(e){if(mounted)setState(()=>_status=_t('Kunde inte beräkna rutt','Could not calculate route'));}
 finally{if(mounted)setState(()=>_busy=false);}}
-Future<void>_draw()async{final map=_map;if(map==null)return;await map.clearLines();await map.clearCircles();await map.clearSymbols();_userDot=null;_car=null;if(_pos!=null)_updateDot(_pos!);
+Future<void>_draw()async{final map=_map;if(map==null)return;await map.clearLines();await map.clearCircles();await map.clearSymbols();_userDot=null;_car=null;_cone=null;if(_pos!=null)_updateDot(_pos!);
 for(int i=_routes.length-1;i>=0;i--){await map.addLine(LineOptions(geometry:_routes[i].points,lineColor:i==_sel?'#0A84FF':'#8E8E93',lineWidth:i==_sel?7:5,lineOpacity:i==_sel?0.95:0.6));}
 if(_dest!=null)await map.addCircle(CircleOptions(geometry:LatLng(_dest!.lat,_dest!.lon),circleRadius:10,circleColor:'#FF3B30',circleStrokeColor:'#FFFFFF',circleStrokeWidth:3));
 if(!_nav&&_routes.isNotEmpty&&_pos!=null){final pts=_routes[_sel].points;double n=-90,s=90,e=-180,w=180;
@@ -167,8 +239,19 @@ Icon(Icons.navigation,size:54,color:_night?Colors.white:const Color(0xFF0A84FF))
 Text('DriveNav',style:TextStyle(fontSize:26,fontWeight:FontWeight.bold,color:_night?Colors.white:Colors.black87)),
 const SizedBox(height:16),const CircularProgressIndicator()])),
 if(_nav)_navBanner(cs),
-if(!_nav)SafeArea(child:Padding(padding:const EdgeInsets.all(14),child:_searchPill(cs))),
-if(!_nav&&_search.text.trim().length>=2)Positioned(left:14,right:14,top:92,child:_suggestions(cs)),
+if(!_nav)SafeArea(child:Padding(padding:const EdgeInsets.fromLTRB(14,14,14,0),child:Column(mainAxisSize:MainAxisSize.min,children:[
+Row(children:[Expanded(child:_searchPill(cs)),const SizedBox(width:10),
+Material(elevation:4,shape:const CircleBorder(),color:cs.primaryContainer,
+child:IconButton(icon:Icon(Icons.person,color:cs.onPrimaryContainer),onPressed:()=>setState(()=>_homeTab='you')))]),
+const SizedBox(height:10),
+SizedBox(height:40,child:ListView(scrollDirection:Axis.horizontal,children:[
+for(final cat in [(_t('Bensin','Fuel'),'fuel',Icons.local_gas_station),(_t('Mat','Food'),'food',Icons.restaurant),
+(_t('Parkering','Parking'),'parking',Icons.local_parking),(_t('Laddning','Charging'),'charging',Icons.ev_station),
+(_t('Hotell','Hotel'),'hotel',Icons.hotel)])
+Padding(padding:const EdgeInsets.only(right:8),child:Material(elevation:3,borderRadius:BorderRadius.circular(20),color:cs.surface,
+child:ActionChip(avatar:Icon(cat.$3,size:17,color:cs.primary),label:Text(cat.$1),side:BorderSide.none,
+backgroundColor:Colors.transparent,onPressed:()=>_searchCategory(cat.$2,cat.$1,cat.$3))))]))]))),
+if(!_nav&&_search.text.trim().length>=2)Positioned(left:14,right:14,top:150,child:_suggestions(cs)),
 Positioned(right:14,top:_nav?170:150,child:Column(children:[
 _mapBtn(Icons.explore,()async{await _map?.animateCamera(CameraUpdate.bearingTo(0));}),
 const SizedBox(height:10),_mapBtn(Icons.layers,_layers),const SizedBox(height:10),
@@ -189,16 +272,16 @@ const FillExtrusionLayerProperties(fillExtrusionColor:'#2A3444',fillExtrusionOpa
 fillExtrusionHeight:['get','render_height'],fillExtrusionBase:['get','render_min_height']),
 sourceLayer:'building',minzoom:14,filter:['!',['has','hide_3d']]);}catch(_){}}
 try{await map.setMapLanguage(_lang);}catch(_){}
-_userDot=null;_car=null;if(mounted)setState(()=>_loaded=true);
+_userDot=null;_car=null;_cone=null;if(mounted)setState(()=>_loaded=true);
 await _setInsets();
 if(_routes.isNotEmpty)await _draw();
 if(_nav){_updateCar();if(_followMode!='overview')_followCam();}
 else if(_pos!=null){_centered=true;_recenter();_updateDot(_pos!);}}
-void _applyTheme(String mode){setState((){_themeMode=mode;_loaded=false;_carReady=false;_userDot=null;_car=null;});_save();_armStyleTimer();}
+void _applyTheme(String mode){setState((){_themeMode=mode;_loaded=false;_carReady=false;_userDot=null;_car=null;_cone=null;});_save();_armStyleTimer();}
 void _applyLang(String lang){setState(()=>_lang=lang);_tts.setLanguage(_sv?'sv-SE':'en-US');_save();
 if(_routes.isNotEmpty&&_stepIdx<_routes[_sel].steps.length)setState(()=>_instr=_describe(_routes[_sel].steps[_stepIdx]));
 _map?.setMapLanguage(lang).catchError((_){});}
-Future<void>_recenter()async{if(_pos!=null&&_loaded)await _map?.animateCamera(CameraUpdate.newLatLngZoom(LatLng(_pos!.latitude,_pos!.longitude),15.5));}
+Future<void>_recenter()async{if(_pos!=null&&_loaded)await _map?.animateCamera(CameraUpdate.newCameraPosition(CameraPosition(target:LatLng(_pos!.latitude,_pos!.longitude),zoom:15.5,tilt:0,bearing:0)));}
 void _layers(){showModalBottomSheet(context:context,builder:(c)=>SafeArea(child:Column(mainAxisSize:MainAxisSize.min,children:[
 ListTile(leading:const Icon(Icons.light_mode),title:Text(_t('Dag','Day')),trailing:_themeMode=='day'?const Icon(Icons.check):null,onTap:(){Navigator.pop(c);_applyTheme('day');}),
 ListTile(leading:const Icon(Icons.dark_mode),title:Text(_t('Natt','Night')),trailing:_themeMode=='night'?const Icon(Icons.check):null,onTap:(){Navigator.pop(c);_applyTheme('night');}),
@@ -223,13 +306,13 @@ selected:{_lang},onSelectionChanged:(v){_applyLang(v.first);setS((){});})),
 SwitchListTile(title:Text(_t('Röstvägledning','Voice guidance')),value:_voice,onChanged:(v){setState(()=>_voice=v);setS((){});_save();}),
 SwitchListTile(title:Text(_t('Miles','Miles')),value:_miles,onChanged:(v){setState(()=>_miles=v);setS((){});_save();}),
 ListTile(leading:const Icon(Icons.download_for_offline),title:Text(_t('Offlinekartor','Offline maps')),subtitle:Text(_offline.isEmpty?_t('Ladda ner område runt dig','Download area around you'):_offline),onTap:(){Navigator.pop(c);_offlineList();}),
-const ListTile(title:Text('DriveNav 1.0.4'),subtitle:Text('OpenStreetMap • OpenFreeMap • OSRM • Photon'))]))));}
+const ListTile(title:Text('DriveNav 1.0.5'),subtitle:Text('OpenStreetMap • OpenFreeMap • OSRM • Photon'))]))));}
 Widget _suggestions(ColorScheme cs)=>Material(elevation:8,color:cs.surface,borderRadius:BorderRadius.circular(24),clipBehavior:Clip.antiAlias,
 child:ConstrainedBox(constraints:const BoxConstraints(maxHeight:360),child:_searching&&_results.isEmpty?
 ListTile(leading:const SizedBox(width:22,height:22,child:CircularProgressIndicator(strokeWidth:2)),title:Text(_t('Söker…','Searching…'))):
 _results.isEmpty?ListTile(leading:const Icon(Icons.search_off),title:Text(_t('Inga platser hittades','No places found')),subtitle:Text(_t('Prova en gata, ett område eller en stad','Try a street, area or city'))):
 ListView(shrinkWrap:true,padding:const EdgeInsets.symmetric(vertical:6),children:[
-for(final p in _results)ListTile(leading:CircleAvatar(backgroundColor:cs.primaryContainer,child:Icon(Icons.place,color:cs.onPrimaryContainer)),
+for(final p in _results)ListTile(leading:CircleAvatar(backgroundColor:cs.primaryContainer,child:Icon(_resultIcon,color:cs.onPrimaryContainer)),
 title:Text(p.name,maxLines:1,overflow:TextOverflow.ellipsis),subtitle:p.detail.isEmpty?null:Text(p.detail,maxLines:1,overflow:TextOverflow.ellipsis),
 trailing:_pos==null?null:Text(_dist(Geolocator.distanceBetween(_pos!.latitude,_pos!.longitude,p.lat,p.lon)),style:TextStyle(color:cs.onSurfaceVariant,fontSize:12)),
 onTap:(){_search.text=p.name;setState(()=>_results=[]);FocusScope.of(context).unfocus();if(_addingStop&&_dest!=null){_addingStop=false;_stops.add(p);_route(_dest!);}else _route(p);})])));
@@ -243,9 +326,14 @@ else...[
 Row(children:[Expanded(child:Text('DriveNav',style:Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight:FontWeight.bold))),
 Chip(label:Text(_status))]),
 const SizedBox(height:12),
-Wrap(spacing:8,children:[for(final cat in [(_t('Bensin','Fuel'),'fuel'),(_t('Mat','Food'),'restaurant'),(_t('Parkering','Parking'),'parking'),(_t('Laddning','Charging'),'charging station'),(_t('Hotell','Hotel'),'hotel')])
-ActionChip(avatar:const Icon(Icons.place,size:16),label:Text(cat.$1),onPressed:(){_search.text=cat.$2;_searchPlaces(cat.$2);})]),
-if(_favs.isNotEmpty)...[const SizedBox(height:16),Text(_t('Favoriter','Favorites'),style:Theme.of(context).textTheme.titleMedium),
+SegmentedButton<String>(segments:[
+ButtonSegment(value:'explore',icon:const Icon(Icons.explore),label:Text(_t('Utforska','Explore'))),
+ButtonSegment(value:'you',icon:const Icon(Icons.person),label:Text(_t('Du','You')))],
+selected:{_homeTab},onSelectionChanged:(v)=>setState(()=>_homeTab=v.first)),
+if(_homeTab=='explore')...[const SizedBox(height:12),
+Text(_t('Nära dig: välj Bensin, Mat, Parkering, Laddning eller Hotell ovanför.','Near you: pick Fuel, Food, Parking, Charging or Hotel above.'),
+style:TextStyle(color:cs.onSurfaceVariant))],
+if(_homeTab=='you'&&_favs.isNotEmpty)...[const SizedBox(height:16),Text(_t('Favoriter','Favorites'),style:Theme.of(context).textTheme.titleMedium),
 ..._favs.map((p)=>ListTile(leading:const Icon(Icons.star,color:Colors.amber),title:Text(p.name),subtitle:Text(p.detail),onTap:()=>_route(p)))],
 if(_recents.isNotEmpty)...[const SizedBox(height:16),Text(_t('Senaste','Recents'),style:Theme.of(context).textTheme.titleMedium),
 ..._recents.map((p)=>ListTile(leading:const Icon(Icons.history),title:Text(p.name),subtitle:Text(p.detail),onTap:()=>_route(p)))],
@@ -283,7 +371,7 @@ const SizedBox(width:8),
 IconButton.filledTonal(tooltip:_t('Lägg till stopp','Add stop'),icon:const Icon(Icons.add_location_alt),onPressed:(){setState(()=>_addingStop=true);_search.clear();ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(_t('Sök efter ett stopp','Search for a stop'))));}),
 IconButton.filledTonal(tooltip:_t('Spara','Save'),icon:Icon(_isFav(_dest!)?Icons.star:Icons.star_border),onPressed:(){setState((){_isFav(_dest!)?_favs.removeWhere((e)=>e.lat==_dest!.lat):_favs.add(_dest!);});_save();}),
 IconButton.filledTonal(tooltip:_t('Dela','Share'),icon:const Icon(Icons.share),onPressed:()=>Clipboard.setData(ClipboardData(text:'${_dest!.name} ${_dest!.lat},${_dest!.lon}'))),
-IconButton.filledTonal(tooltip:_t('Stäng','Close'),icon:const Icon(Icons.close),onPressed:()async{setState((){_dest=null;_routes=[];_stops=[];});await _map?.clearLines();await _map?.clearCircles();await _map?.clearSymbols();_userDot=null;_car=null;if(_pos!=null)_updateDot(_pos!);})]),
+IconButton.filledTonal(tooltip:_t('Stäng','Close'),icon:const Icon(Icons.close),onPressed:()async{setState((){_dest=null;_routes=[];_stops=[];});await _map?.clearLines();await _map?.clearCircles();await _map?.clearSymbols();_userDot=null;_car=null;_cone=null;if(_pos!=null)_updateDot(_pos!);})]),
 const SizedBox(height:16),Text(_t('Steg','Steps'),style:Theme.of(context).textTheme.titleMedium),
 ...r.steps.take(12).map((s)=>ListTile(dense:true,leading:Icon(_icon('${(s['maneuver']as Map?)?['type']??''}')),
 title:Text(_describe(s)),trailing:Text(_dist((s['distance']as num? ??0).toDouble()))))];}
@@ -309,5 +397,5 @@ Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,mainAxisSize:M
 Text(r==null?'—':'${_eta(r.dur)}  •  ${_dur(r.dur)}',style:const TextStyle(fontSize:20,fontWeight:FontWeight.bold)),
 Text(r==null?'':_dist(r.dist),style:TextStyle(color:cs.onSurfaceVariant))])),
 IconButton(icon:Icon(_voice?Icons.volume_up:Icons.volume_off),onPressed:(){setState(()=>_voice=!_voice);_save();if(!_voice)_tts.stop();}),
-FilledButton(style:FilledButton.styleFrom(backgroundColor:Colors.red),onPressed:()async{setState(()=>_nav=false);_tts.stop();await _setInsets();await _draw();if(_pos!=null)_updateDot(_pos!);},child:Text(_t('Avsluta','End')))])))));}
+FilledButton(style:FilledButton.styleFrom(backgroundColor:Colors.red),onPressed:()async{setState(()=>_nav=false);_tts.stop();await _setInsets();await _draw();_recenter();if(_pos!=null)_updateDot(_pos!);},child:Text(_t('Avsluta','End')))])))));}
 }
