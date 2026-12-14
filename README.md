@@ -1,59 +1,41 @@
 # DriveNav
 
-DriveNav is a Flutter-first Android navigation app powered by Mapbox Navigation SDK v3.
+DriveNav is a free, OpenStreetMap-based Android navigation app built with Flutter and MapLibre.
 
-## Current implementation
+## Map and routing
 
-- Flutter Android host project.
-- Embedded Mapbox Navigation map view.
-- Live GPS tracking through the native navigation engine, including its road-aware navigation progress.
-- Long-press the map to choose a destination.
-- Driving with traffic, alternative routes, Swedish turn instructions and metric units.
-- Voice and banner instructions.
-- Day/night navigation map styles.
-- Route progress UI with next instruction, remaining distance and ETA.
-- GPS accuracy and speed monitor.
-- Recenter and end-navigation controls.
-
-## Requirements
-
-- Flutter 3.44.2+ and Dart 3.12+.
-- Android SDK 36 and JDK 17.
-- Mapbox public access token.
-- Mapbox secret downloads token with the Downloads:Read scope.
-
-## Mapbox credentials
-
-Keep both tokens outside the repository. Add them to your user-level Gradle properties file at ~/.gradle/gradle.properties:
-
-    MAPBOX_DOWNLOADS_TOKEN=sk.your_secret_downloads_token
-    MAPBOX_PUBLIC_TOKEN=pk.your_public_access_token
-
-The secret token is used only to download the native SDK from Mapbox Maven. The public token is injected into the Android app resource during the build. Never commit either token.
+- Map rendering: MapLibre Native through the Flutter `maplibre_gl` package.
+- Map style and map tiles: OpenFreeMap Liberty style, based on OpenStreetMap data.
+- Route calculation: OSRM driving profile, returning road geometry and maneuver steps.
+- GPS: Android location updates through Geolocator.
+- No Mapbox account, access token, or paid SDK is required.
 
 ## Run
 
-    flutter pub get
-    flutter run
-
-The first Android build needs the Gradle wrapper. If your checkout does not contain it yet, generate it once:
-
-    cd android
-    gradle wrapper --gradle-version 8.12.1
-    cd ..
+```sh
+flutter pub get
+flutter run
+```
 
 ## Build
 
-    flutter build apk --release
+```sh
+flutter build apk --release
+```
 
-## Accuracy notes
+## Important service notes
 
-The Navigation SDK uses native location and road-aware route progress during navigation. Raw GPS quality is shown separately. Buildings, tunnels, satellite visibility and device hardware can still reduce position accuracy; visual smoothing cannot improve the underlying GPS measurement.
+OpenStreetMap is map data, not a hosted navigation API. OpenFreeMap supplies the map style/tiles. The current development routing endpoint is the community OSRM demo server. It is best-effort, rate-limited, and not a production SLA. Before a public or commercial launch, use a properly provisioned routing service or self-host OSRM/Valhalla, and follow the tile provider's usage policy and attribution requirements.
 
-## Next engineering tasks
+GPS accuracy depends on the device, sky visibility, and environment. DriveNav displays measured accuracy rather than claiming perfect positioning.
 
-- Test route building and long-press destination selection on a physical Android phone.
-- Tune vehicle puck, camera follow and animation behaviour while driving.
-- Add a destination search/geocoding UI and recent destinations.
-- Validate rerouting, voice prompts and background navigation.
-- Add offline map and route download flows after the core navigation path is stable.
+## Current development scope
+
+- MapLibre map with OpenFreeMap style.
+- Live GPS position and accuracy display.
+- Long-press destination selection.
+- OSRM route geometry and maneuver-step retrieval.
+- Route line and destination marker.
+- Recenter control and basic route summary.
+
+Next: voice prompts, automatic off-route detection and rerouting, route search/geocoding, offline maps, and physical-device road testing.
